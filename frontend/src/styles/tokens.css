@@ -1,0 +1,109 @@
+@import "tailwindcss";
+
+:root {
+  --sc-bg: #F1F5F9;
+  --sc-surface: #FFFFFF;
+  --sc-border: #E2E8F0;
+  --sc-navy: #0B1F3A;
+  --sc-navy-hover: #16325C;
+  --sc-accent: #047857;
+  --sc-accent-hover: #065F46;
+  --sc-accent-light: #D1FAE5;
+  --sc-accent-fg: #FFFFFF;
+  --sc-text: #0F172A;
+  --sc-text-secondary: #475569;
+  --sc-text-meta: #64748B;
+  --sc-danger: #DC2626;
+  --sc-danger-bg: #FEE2E2;
+  --sc-warning: #B45309;
+  --sc-warning-bg: #FEF3C7;
+  --sc-shadow: 0 2px 8px rgba(11, 31, 58, 0.06);
+  --sc-shadow-md: 0 8px 24px rgba(11, 31, 58, 0.10);
+}
+
+html.dark {
+  --sc-bg: #0B1220;
+  --sc-surface: #111A2E;
+  --sc-border: #24324D;
+  --sc-navy: #1E3A5F;
+  --sc-navy-hover: #294D7D;
+  --sc-accent: #34D399;
+  --sc-accent-hover: #10B981;
+  --sc-accent-light: rgba(52, 211, 153, 0.16);
+  --sc-accent-fg: #052E1B;
+  --sc-text: #E2E8F0;
+  --sc-text-secondary: #94A3B8;
+  --sc-text-meta: #64748B;
+  --sc-danger: #F87171;
+  --sc-danger-bg: rgba(248, 113, 113, 0.15);
+  --sc-warning: #FBBF24;
+  --sc-warning-bg: rgba(251, 191, 36, 0.15);
+  --sc-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --sc-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Blue accent fallback when MARKER (green) detection is active */
+html[data-accent="blue"] {
+  --sc-accent: #1971C2;
+  --sc-accent-hover: #1864AB;
+  --sc-accent-light: #DBEAFE;
+  --sc-accent-fg: #FFFFFF;
+}
+
+html.dark[data-accent="blue"] {
+  --sc-accent: #60A5FA;
+  --sc-accent-hover: #3B82F6;
+  --sc-accent-light: rgba(96, 165, 250, 0.18);
+  --sc-accent-fg: #0B1F3A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  background-color: var(--sc-bg);
+  color: var(--sc-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Focus visibility for keyboard & accessibility */
+:focus-visible {
+  outline: 3px solid var(--sc-accent);
+  outline-offset: 2px;
+}
+
+/* Hand-mode / Projection Density: large targets >= 56px, >= 12px spacing, >= 18px text */
+html.hand-mode [data-hand-target] {
+  min-width: 56px;
+  min-height: 56px;
+  font-size: 18px;
+}
+
+html.hand-mode .sc-action-group {
+  gap: 12px;
+}
+
+/* Highlight when hand cursor hovers or magnetically snaps */
+[data-hand-target].hand-hover {
+  outline: 3px solid var(--sc-accent) !important;
+  outline-offset: 2px;
+  transform: scale(1.03);
+  box-shadow: 0 0 0 4px var(--sc-accent-light);
+}
+
+/* Short, sober transitions (<= 200ms) */
+.sc-transition {
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-transition, * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

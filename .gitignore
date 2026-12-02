@@ -7,8 +7,10 @@ ENV/
 # Node modules
 node_modules/
 web/node_modules/
+frontend/node_modules/
 package-lock.json
 web/package-lock.json
+frontend/package-lock.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

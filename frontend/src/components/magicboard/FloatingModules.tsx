@@ -1,0 +1,485 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import QRCode from "qrcode";
+import {
+  Camera,
+  Copy,
+  Dices,
+  FileText,
+  Folder,
+  FolderOpen,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  QrCode,
+  RefreshCw,
+  Square,
+  Timer as TimerIcon,
+  Upload,
+  UserCheck,
+  Video,
+} from "lucide-react";
+import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
+import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
+import { CourseService, LibraryService, StudentService } from "@/services/mock/services";
+import { LibraryDocument, Student } from "@/services/mock/types";
+import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
+
+/* ==================== 1. Bibliothèque de cours ==================== */
+export const LibraryFloatingPanel: React.FC<{
+  onClose: () => void;
+  onOpenDocument: (docId: string) => void;
+  onToast: (msg: string) => void;
+}> = ({ onClose, onOpenDocument, onToast }) => {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [docs, setDocs] = useState<LibraryDocument[]>(() => LibraryService.list());
+  const courses = CourseService.list();
+  const [search, setSearch] = useState("");
+  const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id ?? "");
+
+  const filteredDocs = useMemo(
+    () => docs.filter((d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase())),
+    [docs, search]
+  );
+
+  const handleImport = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    for (const f of Array.from(files)) {
+      await LibraryService.importFile(f, "Mes cours", selectedCourseId || undefined);
+    }
+    setDocs(LibraryService.list());
+    onToast(`${files.length} document(s) importé(s)`);
+  };
+
+  return (
+    <FloatingWindow
+      title="Bibliothèque de cours"
+      icon={<FolderOpen className="w-4 h-4" />}
+      onClose={onClose}
+      className="w-80 max-h-[72vh]"
+    >
+      <div className="space-y-3">
+        <Input
+          placeholder="Rechercher un cours, un document..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+
+        <div className="rounded-xl border border-[var(--sc-border)] p-2.5 bg-[var(--sc-bg)]/50 space-y-1">
+          <div className="text-xs font-semibold text-[var(--sc-text-secondary)] flex items-center gap-1.5 mb-1">
+            <Folder className="w-3.5 h-3.5 text-amber-500" /> Mes cours
+          </div>
+          {courses.map((c) => (
+            <div key={c.id} className="space-y-1">
+              <Button
+                size="sm"
+                variant={selectedCourseId === c.id ? "primary" : "ghost"}
+                className="w-full justify-start text-xs"
+                onClick={() => setSelectedCourseId(c.id)}
+              >
+                <span className="truncate">{c.name}</span>
+              </Button>
+              {selectedCourseId === c.id &&
+                c.chapters.map((ch, idx) => (
+                  <div
+                    key={ch.id}
+                    className="pl-4 py-1 text-xs text-[var(--sc-text-secondary)] truncate border-l-2 border-[var(--sc-accent)] ml-2"
+                  >
+                    {String(idx + 1).padStart(2, "0")} — {ch.title}
+                  </div>
+                ))}
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-[var(--sc-text-meta)] uppercase">Documents récents</span>
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept=".pdf,.png,.jpg,.jpeg,.ppt,.pptx"
+            className="hidden"
+            onChange={(e) => handleImport(e.target.files)}
+          />
+          <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
+            <Upload className="w-3.5 h-3.5" /> Importer
+          </Button>
+        </div>
+
+        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+          {filteredDocs.map((d) => (
+            <Button
+              key={d.id}
+              size="sm"
+              variant="secondary"
+              className="w-full justify-between text-xs"
+              onClick={() => onOpenDocument(d.id)}
+              actionId={`lib:open:${d.id}`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                {d.type === "image" ? (
+                  <ImageIcon className="w-4 h-4 text-[var(--sc-accent)] shrink-0" />
+                ) : (
+                  <FileText className="w-4 h-4 text-rose-500 shrink-0" />
+                )}
+                <span className="truncate">{d.name}</span>
+              </span>
+              <span className="text-[10px] text-[var(--sc-text-meta)] uppercase">{d.type}</span>
+            </Button>
+          ))}
+        </div>
+      </div>
+    </FloatingWindow>
+  );
+};
+
+/* ==================== 2. Présence (QR Code) ==================== */
+export const AttendanceFloatingPanel: React.FC<{
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}> = ({ onClose, onToast }) => {
+  const students = StudentService.list();
+  const [token, setToken] = useState(() => Math.random().toString(36).slice(2, 8).toUpperCase());
+  const [qrUrl, setQrUrl] = useState("");
+  const [secondsLeft, setSecondsLeft] = useState(765);
+  const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
+
+  const checkInUrl = `https://smart-classroom.usthb.dz/checkin?token=${token}`;
+
+  useEffect(() => {
+    QRCode.toDataURL(checkInUrl, { width: 170, margin: 1 }).then(setQrUrl);
+  }, [checkInUrl]);
+
+  useEffect(() => {
+    const id = setInterval(() => setSecondsLeft((s) => Math.max(0, s - 1)), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const simulateScan = () => {
+    const next = students.find((s) => !confirmedIds.includes(s.id));
+    if (!next) {
+      onToast("Tous les étudiants de la liste ont validé");
+      return;
+    }
+    setConfirmedIds((prev) => [...prev, next.id]);
+    onToast(`Présence simulée : ${next.fullName}`);
+  };
+
+  return (
+    <FloatingWindow
+      title="Présence (QR Code)"
+      icon={<QrCode className="w-4 h-4" />}
+      isSimulation
+      badgeText="En cours"
+      onClose={onClose}
+      className="w-[340px]"
+    >
+      <div className="flex items-center gap-4">
+        {qrUrl && (
+          <img src={qrUrl} alt="QR Code Présence" className="w-32 h-32 rounded-xl border border-[var(--sc-border)] bg-white p-1" />
+        )}
+        <div className="flex-1 space-y-2">
+          <div>
+            <div className="text-xs text-[var(--sc-text-meta)]">Temps restant</div>
+            <div className="text-xl font-bold font-mono">
+              {String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:{String(secondsLeft % 60).padStart(2, "0")}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-[var(--sc-text-meta)]">Présents</div>
+            <div className="text-lg font-bold text-[var(--sc-accent)]">
+              {confirmedIds.length} / {students.length}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 mt-3 sc-action-group">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            navigator.clipboard?.writeText(checkInUrl);
+            onToast("Lien copié");
+          }}
+        >
+          <Copy className="w-3.5 h-3.5" /> Copier lien
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            setToken(Math.random().toString(36).slice(2, 8).toUpperCase());
+            setSecondsLeft(765);
+          }}
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Régénérer
+        </Button>
+        <Button size="sm" variant="primary" className="w-full" onClick={simulateScan} actionId="qr:sim-scan">
+          <UserCheck className="w-4 h-4" /> Simuler scan (Démo)
+        </Button>
+      </div>
+    </FloatingWindow>
+  );
+};
+
+/* ==================== 3. Tirage au sort ==================== */
+const WHEEL_COLORS = ["#0B1F3A", "#059669", "#0284C7", "#D97706", "#7C3AED", "#E11D48"];
+
+function cryptoRandomInt(max: number): number {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return arr[0] % max;
+}
+
+export const PickerFloatingPanel: React.FC<{
+  onClose: () => void;
+}> = ({ onClose }) => {
+  const students = StudentService.list();
+  const [rotation, setRotation] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const [selected, setSelected] = useState<Student | null>(students[0] ?? null);
+
+  const spin = () => {
+    if (spinning || students.length === 0) return;
+    setSpinning(true);
+    const idx = cryptoRandomInt(students.length);
+    const slice = 360 / students.length;
+    const target = idx * slice + slice / 2;
+    setRotation((r) => r + 4 * 360 + (360 - (r % 360)) + (360 - target));
+    setTimeout(() => {
+      setSpinning(false);
+      setSelected(students[idx]);
+    }, 2800);
+  };
+
+  return (
+    <FloatingWindow title="Tirage au sort" icon={<Dices className="w-4 h-4" />} onClose={onClose} className="w-[360px]">
+      <div className="flex items-center gap-4">
+        <div className="relative w-36 h-36 shrink-0">
+          <div className="absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[7px] border-r-[7px] border-t-[12px] border-l-transparent border-r-transparent border-t-red-600 z-10" />
+          <svg
+            viewBox="0 0 200 200"
+            className="w-full h-full"
+            style={{
+              transform: `rotate(${rotation}deg)`,
+              transition: spinning ? "transform 2.8s cubic-bezier(0.15, 0.85, 0.25, 1)" : "none",
+            }}
+          >
+            {students.map((st, idx) => {
+              const angle = (2 * Math.PI) / students.length;
+              const start = idx * angle - Math.PI / 2;
+              const end = start + angle;
+              const x1 = 100 + 95 * Math.cos(start);
+              const y1 = 100 + 95 * Math.sin(start);
+              const x2 = 100 + 95 * Math.cos(end);
+              const y2 = 100 + 95 * Math.sin(end);
+              const mid = start + angle / 2;
+              const tx = 100 + 60 * Math.cos(mid);
+              const ty = 100 + 60 * Math.sin(mid);
+              return (
+                <g key={st.id}>
+                  <path
+                    d={`M100,100 L${x1},${y1} A95,95 0 ${angle > Math.PI ? 1 : 0},1 ${x2},${y2} Z`}
+                    fill={WHEEL_COLORS[idx % WHEEL_COLORS.length]}
+                    stroke="#FFF"
+                    strokeWidth="2"
+                  />
+                  <text
+                    x={tx}
+                    y={ty}
+                    fill="#FFF"
+                    fontSize="11"
+                    fontWeight="700"
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    transform={`rotate(${(mid * 180) / Math.PI}, ${tx}, ${ty})`}
+                  >
+                    {st.fullName.split(" ")[0]}
+                  </text>
+                </g>
+              );
+            })}
+            <circle cx="100" cy="100" r="14" fill="#FFF" stroke="#0B1F3A" strokeWidth="3" />
+          </svg>
+        </div>
+
+        <div className="flex-1 space-y-2.5 text-center">
+          <div className="text-xs text-[var(--sc-text-meta)]">Étudiant sélectionné</div>
+          <div className="text-xl font-bold text-[var(--sc-accent)] truncate">{selected?.fullName ?? "—"}</div>
+          <Button size="sm" variant="primary" className="w-full" onClick={spin} disabled={spinning} actionId="picker:spin">
+            {spinning ? "Tirage..." : "Lancer le tirage"}
+          </Button>
+        </div>
+      </div>
+    </FloatingWindow>
+  );
+};
+
+/* ==================== 4. Enregistrement & Minuteur ==================== */
+export const RecordingTimerFloatingPanel: React.FC<{
+  initialTab?: "rec" | "timer";
+  isRecording: boolean;
+  recSeconds: number;
+  onToggleRecording: () => void;
+  onClose: () => void;
+}> = ({ initialTab = "rec", isRecording, recSeconds, onToggleRecording, onClose }) => {
+  const [tab, setTab] = useState<"rec" | "timer">(initialTab);
+  const [timerSec, setTimerSec] = useState(300);
+  const [timerRunning, setTimerRunning] = useState(false);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(() => setTimerSec((s) => (s > 0 ? s - 1 : 0)), 1000);
+    return () => clearInterval(id);
+  }, [timerRunning]);
+
+  const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+
+  return (
+    <FloatingWindow
+      title={tab === "rec" ? "Enregistrement" : "Minuteur"}
+      icon={tab === "rec" ? <Video className="w-4 h-4" /> : <TimerIcon className="w-4 h-4" />}
+      onClose={onClose}
+      className="w-72"
+    >
+      <div className="flex gap-1.5 mb-3">
+        <Button size="sm" variant={tab === "rec" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("rec")}>
+          REC
+        </Button>
+        <Button size="sm" variant={tab === "timer" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("timer")}>
+          Minuteur
+        </Button>
+      </div>
+
+      {tab === "rec" ? (
+        <div className="space-y-3 text-center">
+          <div className="flex items-center justify-center gap-2">
+            <span className={`w-3 h-3 rounded-full ${isRecording ? "bg-red-500 animate-pulse" : "bg-slate-400"}`} />
+            <span className="text-2xl font-mono font-bold">{fmt(recSeconds)}</span>
+          </div>
+          <Button
+            variant={isRecording ? "danger" : "primary"}
+            className="w-full"
+            onClick={onToggleRecording}
+            actionId="rec:toggle"
+          >
+            {isRecording ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            <span>{isRecording ? "Stop & Sauvegarder" : "Démarrer capture"}</span>
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-3 text-center">
+          <div className="text-3xl font-mono font-bold">{fmt(timerSec)}</div>
+          <div className="flex justify-center gap-1.5">
+            {[60, 300, 600].map((p) => (
+              <Button key={p} size="sm" variant="secondary" onClick={() => { setTimerRunning(false); setTimerSec(p); }}>
+                {p / 60}m
+              </Button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="primary" className="flex-1" onClick={() => setTimerRunning(!timerRunning)}>
+              {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              <span>{timerRunning ? "Pause" : "Start"}</span>
+            </Button>
+            <Button variant="secondary" onClick={() => { setTimerRunning(false); setTimerSec(300); }}>
+              Reset
+            </Button>
+          </div>
+        </div>
+      )}
+    </FloatingWindow>
+  );
+};
+
+/* ==================== 5. Caméra & Suivi (Lecture seule) ==================== */
+export const CameraStatusFloatingPanel: React.FC<{
+  onModeChange: (m: VisionMode) => void;
+  onClose: () => void;
+}> = ({ onModeChange, onClose }) => {
+  const [snap, setSnap] = useState<VisionSnapshot>(visionBridge.getSnapshot());
+  const previewRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    return visionBridge.subscribe((s) => {
+      setSnap(s);
+      const canvas = previewRef.current;
+      const video = visionBridge.getVideoElement();
+      if (!canvas || !video || !s.hasCamera || video.readyState < 2) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (s.pointer.detected && s.pointer.landmarks) {
+        const sx = canvas.width / (video.videoWidth || 640);
+        const sy = canvas.height / (video.videoHeight || 480);
+        const tip = s.pointer.landmarks[8];
+        if (tip) {
+          ctx.fillStyle = "#10B981";
+          ctx.beginPath();
+          ctx.arc(tip[0] * sx, tip[1] * sy, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    });
+  }, []);
+
+  return (
+    <FloatingWindow title="Caméra & Suivi" icon={<Camera className="w-4 h-4" />} onClose={onClose} className="w-80">
+      <div className="space-y-3">
+        <div className="flex gap-3 items-center">
+          <canvas
+            ref={previewRef}
+            width={128}
+            height={96}
+            className="rounded-xl bg-slate-900 border border-[var(--sc-border)] shrink-0"
+          />
+          <div className="text-xs space-y-1.5 flex-1">
+            <div className="flex justify-between">
+              <span>Caméra</span>
+              <StatusBadge tone={snap.hasCamera ? "ok" : "neutral"}>{snap.hasCamera ? "OK" : "OFF"}</StatusBadge>
+            </div>
+            <div className="flex justify-between">
+              <span>Suivi main</span>
+              <StatusBadge tone={snap.pointer.detected ? "ok" : "neutral"}>
+                {snap.pointer.detected ? "OK" : "—"}
+              </StatusBadge>
+            </div>
+            <div className="flex justify-between">
+              <span>Latence</span>
+              <span className="font-mono font-semibold">{snap.pointer.inferenceMs || 0} ms</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-1.5 sc-action-group">
+          {(["HAND_ML", "MARKER", "MOUSE"] as VisionMode[]).map((m) => (
+            <Button
+              key={m}
+              size="sm"
+              variant={snap.mode === m ? "primary" : "secondary"}
+              className="flex-1 text-xs"
+              onClick={() => onModeChange(m)}
+            >
+              {m === "HAND_ML" ? "Main" : m === "MARKER" ? "Marqueur" : "Souris"}
+            </Button>
+          ))}
+        </div>
+
+        <a
+          href="../index.html"
+          target="_blank"
+          rel="noreferrer"
+          className="block text-center text-xs py-2 rounded-lg border border-[var(--sc-border)] hover:bg-[var(--sc-bg)] font-medium"
+        >
+          Ouvrir panneau de calibration (Legacy)
+        </a>
+      </div>
+    </FloatingWindow>
+  );
+};

@@ -7,7 +7,7 @@ import { OverviewPage } from "@/pages/dashboard/OverviewPage";
 import { CoursesPage } from "@/pages/courses/CoursesPage";
 import { LibraryPage } from "@/pages/library/LibraryPage";
 import { LessonPlannerPage } from "@/pages/planner/LessonPlannerPage";
-import { TeachingStudioPage } from "@/pages/studio/TeachingStudioPage";
+import { MagicBoardPage } from "@/pages/magicboard/MagicBoardPage";
 import { StudentsPage } from "@/pages/attendance/StudentsPage";
 import { AttendancePage } from "@/pages/attendance/AttendancePage";
 import { RandomPickerPage } from "@/pages/picker/RandomPickerPage";
@@ -29,13 +29,14 @@ const AppRoutes: React.FC = () => {
     <>
       <HandCursor />
       <Routes>
-        <Route path="/studio" element={<TeachingStudioPage />} />
+        <Route path="/" element={<MagicBoardPage />} />
+        <Route path="/studio" element={<MagicBoardPage />} />
         <Route
           path="*"
           element={
             <DashboardLayout>
               <Routes>
-                <Route path="/" element={<OverviewPage />} />
+                <Route path="/overview" element={<OverviewPage />} />
                 <Route path="/courses" element={<CoursesPage />} />
                 <Route path="/library" element={<LibraryPage />} />
                 <Route path="/planner" element={<LessonPlannerPage />} />

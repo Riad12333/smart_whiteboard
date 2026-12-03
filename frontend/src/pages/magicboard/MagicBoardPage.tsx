@@ -134,9 +134,14 @@ export const MagicBoardPage: React.FC = () => {
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const fileImgInputRef = useRef<HTMLInputElement | null>(null);
 
-  const courses = CourseService.list();
-  const docs = LibraryService.list();
-  const activeCourse = courses.find((c) => c.id === searchParams.get("course")) ?? courses[0];
+  const [openLibrary, setOpenLibrary] = useState(false);
+  const [docsVersion, setDocsVersion] = useState(0);
+  const courses = useMemo(() => CourseService.list(), [openLibrary]);
+  const docs = useMemo(() => LibraryService.list(), [openLibrary, docsVersion]);
+  const activeCourse = useMemo(
+    () => courses.find((c) => c.id === searchParams.get("course")) ?? courses[0],
+    [courses, searchParams]
+  );
 
   // Pages & Undo/Redo
   const [pages, setPages] = useState<StudioPage[]>(RICH_DEFAULT_PAGES);
@@ -168,7 +173,6 @@ export const MagicBoardPage: React.FC = () => {
   const [presentationMode, setPresentationMode] = useState(false);
   const [overviewMode, setOverviewMode] = useState(false);
 
-  const [openLibrary, setOpenLibrary] = useState(false);
   const [openAi, setOpenAi] = useState(false);
   const [openAttendance, setOpenAttendance] = useState(false);
   const [openPicker, setOpenPicker] = useState(false);
@@ -226,7 +230,7 @@ export const MagicBoardPage: React.FC = () => {
   };
 
   const currentPage = pages[pageIdx] ?? pages[0];
-  const activeDoc = docs.find((d) => d.id === activeDocId) ?? null;
+  const activeDoc = useMemo(() => docs.find((d) => d.id === activeDocId) ?? null, [docs, activeDocId]);
 
   useEffect(() => {
     idbGetKV<StudioPage[]>("magic_board_pages_clean_v1").then((saved) => {
@@ -797,6 +801,7 @@ export const MagicBoardPage: React.FC = () => {
               onClose={() => setOpenLibrary(false)}
               onToast={showToast}
               onOpenDocument={(docId) => {
+                setDocsVersion((v) => v + 1);
                 setActiveDocId(docId);
                 setSplitView(true);
                 showToast("Document ouvert en Mode Double");

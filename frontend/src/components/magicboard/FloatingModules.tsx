@@ -29,11 +29,18 @@ import {
 import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
 import { AiService, CourseService, LibraryService, StudentService } from "@/services/mock/services";
-import { LibraryDocument, Student } from "@/services/mock/types";
+import { Course, LibraryDocument, Student } from "@/services/mock/types";
 import { parseStudentsFile } from "@/utils/studentImport";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
 
 /* ==================== 1. Bibliothèque de cours ==================== */
+const cleanCourseTitle = (filename: string) =>
+  filename
+    .replace(/\.[^/.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim() || "Nouveau cours";
+
 export const LibraryFloatingPanel: React.FC<{
   onClose: () => void;
   onOpenDocument: (docId: string) => void;
@@ -41,101 +48,307 @@ export const LibraryFloatingPanel: React.FC<{
 }> = ({ onClose, onOpenDocument, onToast }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [docs, setDocs] = useState<LibraryDocument[]>(() => LibraryService.list());
-  const courses = CourseService.list();
+  const [courses, setCourses] = useState<Course[]>(() => CourseService.list());
   const [search, setSearch] = useState("");
-  const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id ?? "");
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => CourseService.list()[0]?.id ?? "");
+  const [creatingCourse, setCreatingCourse] = useState(false);
+  const [newCourseName, setNewCourseName] = useState("");
 
-  const filteredDocs = useMemo(
-    () => docs.filter((d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase())),
-    [docs, search]
-  );
+  // Auto-enregistrer dans "Mes cours" tout PDF/PPTX déjà importé sans cours associé
+  useEffect(() => {
+    const currentDocs = LibraryService.list();
+    let currentCourses = CourseService.list();
+    const unlinkedCourseDocs = currentDocs.filter(
+      (d) => (d.type === "pdf" || d.type === "pptx") && (!d.courseId || !currentCourses.some((c) => c.id === d.courseId))
+    );
+    if (unlinkedCourseDocs.length === 0) return;
+
+    for (const d of unlinkedCourseDocs) {
+      const created = CourseService.create({
+        name: cleanCourseTitle(d.name),
+        subject: d.type.toUpperCase(),
+        description: `Cours importé (${d.name})`,
+      });
+      CourseService.update(created.id, { documentIds: [d.id] });
+      LibraryService.update(d.id, { courseId: created.id, folder: "Mes cours" });
+    }
+    currentCourses = CourseService.list();
+    setCourses(currentCourses);
+    setDocs(LibraryService.list());
+    if (!selectedCourseId && currentCourses[0]) {
+      setSelectedCourseId(currentCourses[0].id);
+    }
+  }, [selectedCourseId]);
+
+  const refreshAll = () => {
+    setCourses(CourseService.list());
+    setDocs(LibraryService.list());
+  };
+
+  const handleCreateCourse = () => {
+    const title = newCourseName.trim();
+    if (!title) return;
+    const created = CourseService.create({
+      name: title,
+      subject: "Cours",
+      description: "",
+    });
+    setNewCourseName("");
+    setCreatingCourse(false);
+    setSelectedCourseId(created.id);
+    refreshAll();
+    onToast(`Cours « ${created.name} » créé`);
+  };
 
   const handleImport = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    let lastCourseId = selectedCourseId;
+    let courseCount = 0;
+
     for (const f of Array.from(files)) {
-      await LibraryService.importFile(f, "Mes cours", selectedCourseId || undefined);
+      const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
+      const isCourseDoc = ext === "pdf" || ext === "pptx" || ext === "ppt";
+
+      let targetCourseId = selectedCourseId || undefined;
+      if (isCourseDoc && !targetCourseId) {
+        const created = CourseService.create({
+          name: cleanCourseTitle(f.name),
+          subject: ext.toUpperCase(),
+          description: `Cours importé (${f.name})`,
+        });
+        targetCourseId = created.id;
+        lastCourseId = created.id;
+        courseCount++;
+      }
+
+      const imported = await LibraryService.importFile(f, isCourseDoc ? "Mes cours" : "Images", targetCourseId);
+      if (targetCourseId) {
+        const target = CourseService.list().find((c) => c.id === targetCourseId);
+        if (target) {
+          CourseService.update(targetCourseId, {
+            documentIds: Array.from(new Set([...target.documentIds, imported.id])),
+          });
+        }
+      }
     }
-    setDocs(LibraryService.list());
-    onToast(`${files.length} document(s) importé(s)`);
+
+    if (lastCourseId) setSelectedCourseId(lastCourseId);
+    refreshAll();
+    onToast(
+      courseCount > 0
+        ? `${files.length} fichier(s) enregistré(s) dans Mes cours`
+        : `${files.length} document(s) importé(s)`
+    );
   };
+
+  const handleDeleteCourse = (courseId: string) => {
+    CourseService.remove(courseId);
+    if (selectedCourseId === courseId) setSelectedCourseId("");
+    refreshAll();
+    onToast("Cours supprimé");
+  };
+
+  const handleDeleteDoc = async (docId: string) => {
+    await LibraryService.remove(docId);
+    refreshAll();
+    onToast("Document supprimé");
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredCourses = useMemo(
+    () =>
+      courses.filter((c) => {
+        if (!q) return true;
+        const courseDocs = docs.filter((d) => d.courseId === c.id || c.documentIds.includes(d.id));
+        return c.name.toLowerCase().includes(q) || courseDocs.some((d) => d.name.toLowerCase().includes(q));
+      }),
+    [courses, docs, q]
+  );
+
+  const resourceDocs = useMemo(
+    () =>
+      docs.filter(
+        (d) =>
+          (d.type === "image" || !d.courseId) &&
+          (!q || d.name.toLowerCase().includes(q))
+      ),
+    [docs, q]
+  );
 
   return (
     <FloatingWindow
       title="Bibliothèque de cours"
       icon={<FolderOpen className="w-4 h-4" />}
       onClose={onClose}
-      className="w-80 max-h-[72vh]"
+      className="w-[340px] max-h-[78vh]"
     >
       <div className="space-y-3">
-        <Input
-          placeholder="Rechercher un cours, un document..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-
-        <div className="rounded-xl border border-[var(--sc-border)] p-2.5 bg-[var(--sc-bg)]/50 space-y-1">
-          <div className="text-xs font-semibold text-[var(--sc-text-secondary)] flex items-center gap-1.5 mb-1">
-            <Folder className="w-3.5 h-3.5 text-amber-500" /> Mes cours
-          </div>
-          {courses.map((c) => (
-            <div key={c.id} className="space-y-1">
-              <Button
-                size="sm"
-                variant={selectedCourseId === c.id ? "primary" : "ghost"}
-                className="w-full justify-start text-xs"
-                onClick={() => setSelectedCourseId(c.id)}
-              >
-                <span className="truncate">{c.name}</span>
-              </Button>
-              {selectedCourseId === c.id &&
-                c.chapters.map((ch, idx) => (
-                  <div
-                    key={ch.id}
-                    className="pl-4 py-1 text-xs text-[var(--sc-text-secondary)] truncate border-l-2 border-[var(--sc-accent)] ml-2"
-                  >
-                    {String(idx + 1).padStart(2, "0")} — {ch.title}
-                  </div>
-                ))}
-            </div>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-[var(--sc-text-meta)] uppercase">Documents récents</span>
+        <div className="flex items-center gap-2">
+          <Input
+            placeholder="Rechercher un cours, un PDF..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
           <input
             ref={fileRef}
             type="file"
             multiple
-            accept=".pdf,.png,.jpg,.jpeg,.ppt,.pptx"
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx"
             className="hidden"
             onChange={(e) => handleImport(e.target.files)}
           />
-          <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
-            <Upload className="w-3.5 h-3.5" /> Importer
+          <Button size="sm" variant="primary" onClick={() => fileRef.current?.click()} title="Importer un cours ou une image">
+            <Upload className="w-3.5 h-3.5" />
           </Button>
         </div>
 
-        <div className="space-y-1.5 max-h-48 overflow-y-auto">
-          {filteredDocs.map((d) => (
-            <Button
-              key={d.id}
-              size="sm"
-              variant="secondary"
-              className="w-full justify-between text-xs"
-              onClick={() => onOpenDocument(d.id)}
-              actionId={`lib:open:${d.id}`}
-            >
-              <span className="flex items-center gap-2 truncate">
-                {d.type === "image" ? (
-                  <ImageIcon className="w-4 h-4 text-[var(--sc-accent)] shrink-0" />
-                ) : (
-                  <FileText className="w-4 h-4 text-rose-500 shrink-0" />
-                )}
-                <span className="truncate">{d.name}</span>
+        {/* Section MES COURS */}
+        <div className="rounded-xl border border-[var(--sc-border)] p-2.5 bg-[var(--sc-bg)]/60 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-bold text-[var(--sc-text-primary)] flex items-center gap-1.5">
+              <Folder className="w-3.5 h-3.5 text-amber-500" />
+              <span>Mes cours</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--sc-accent-soft)] text-[var(--sc-accent)] font-semibold">
+                {courses.length}
               </span>
-              <span className="text-[10px] text-[var(--sc-text-meta)] uppercase">{d.type}</span>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="!h-7 !px-2 text-[11px]"
+              onClick={() => setCreatingCourse((v) => !v)}
+            >
+              <Plus className="w-3.5 h-3.5" /> Nouveau
             </Button>
-          ))}
+          </div>
+
+          {creatingCourse && (
+            <div className="flex items-center gap-1.5">
+              <Input
+                placeholder="Nom du cours..."
+                value={newCourseName}
+                onChange={(e) => setNewCourseName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleCreateCourse()}
+              />
+              <Button size="sm" variant="primary" onClick={handleCreateCourse}>
+                OK
+              </Button>
+            </div>
+          )}
+
+          {filteredCourses.length === 0 ? (
+            <p className="text-[11px] text-[var(--sc-text-meta)] py-2 text-center">
+              Importez un PDF pour l&apos;enregistrer automatiquement dans Mes cours.
+            </p>
+          ) : (
+            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+              {filteredCourses.map((c) => {
+                const courseDocs = docs.filter((d) => d.courseId === c.id || c.documentIds.includes(d.id));
+                const isSelected = selectedCourseId === c.id;
+                return (
+                  <div
+                    key={c.id}
+                    className={`rounded-xl border transition-colors ${
+                      isSelected
+                        ? "border-[var(--sc-accent)]/50 bg-[var(--sc-surface)] shadow-sm"
+                        : "border-transparent bg-[var(--sc-surface)]/70 hover:border-[var(--sc-border)]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1 p-1.5">
+                      <button
+                        type="button"
+                        data-hand-target=""
+                        onClick={() => {
+                          setSelectedCourseId(isSelected ? "" : c.id);
+                          if (courseDocs.length === 1) onOpenDocument(courseDocs[0].id);
+                        }}
+                        className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer px-1 py-0.5"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-[var(--sc-accent)] shrink-0" />
+                        <span className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">{c.name}</span>
+                        <span className="ml-auto text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--sc-bg)] text-[var(--sc-text-meta)] shrink-0">
+                          {courseDocs.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCourse(c.id)}
+                        className="p-1 rounded-lg text-[var(--sc-text-meta)] hover:text-rose-500 cursor-pointer"
+                        aria-label={`Supprimer ${c.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {isSelected && courseDocs.length > 0 && (
+                      <div className="px-2 pb-2 space-y-1 border-t border-[var(--sc-border)]/60 pt-1.5">
+                        {courseDocs.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            data-hand-target=""
+                            data-action={`lib:open:${d.id}`}
+                            onClick={() => onOpenDocument(d.id)}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--sc-bg)] hover:bg-[var(--sc-accent-soft)] text-left cursor-pointer transition-colors"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                              <span className="text-xs truncate text-[var(--sc-text-primary)]">{d.name}</span>
+                            </span>
+                            <span className="text-[10px] font-semibold text-[var(--sc-accent)] shrink-0">Ouvrir</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Section IMAGES & RESSOURCES */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-[var(--sc-text-meta)] uppercase tracking-wider">
+              Images &amp; Ressources ({resourceDocs.length})
+            </span>
+            <Button size="sm" variant="secondary" className="!h-7 !px-2 text-[11px]" onClick={() => fileRef.current?.click()}>
+              <Upload className="w-3 h-3" /> Importer
+            </Button>
+          </div>
+
+          <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+            {resourceDocs.map((d) => (
+              <div key={d.id} className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="flex-1 min-w-0 justify-between text-xs"
+                  onClick={() => onOpenDocument(d.id)}
+                  actionId={`lib:open:${d.id}`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    {d.type === "image" ? (
+                      <ImageIcon className="w-3.5 h-3.5 text-[var(--sc-accent)] shrink-0" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    )}
+                    <span className="truncate">{d.name}</span>
+                  </span>
+                  <span className="text-[10px] text-[var(--sc-text-meta)] uppercase shrink-0">{d.type}</span>
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteDoc(d.id)}
+                  className="p-1.5 rounded-lg text-[var(--sc-text-meta)] hover:text-rose-500 cursor-pointer"
+                  aria-label={`Supprimer ${d.name}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </FloatingWindow>

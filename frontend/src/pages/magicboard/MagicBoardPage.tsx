@@ -738,14 +738,19 @@ export const MagicBoardPage: React.FC = () => {
 
           {/* Split View PDF Reader */}
           {splitView && !presentationMode && (
-            <div style={{ width: `${splitRatio}%` }} className="h-full shrink-0 flex flex-col pl-20 border-r border-[var(--sc-border)]">
-              <div className="bg-[var(--sc-bg)] px-2 py-1 border-b border-[var(--sc-border)] flex items-center gap-1.5">
-                <span className="text-xs font-medium text-[var(--sc-text-meta)]">Mode Double :</span>
-                {([30, 50, 70] as const).map((r) => (
-                  <Button key={r} size="sm" variant={splitRatio === r ? "primary" : "secondary"} onClick={() => setSplitRatio(r)}>
-                    {r}%
-                  </Button>
-                ))}
+            <div style={{ width: `${splitRatio}%` }} className="h-full shrink-0 min-w-0 flex flex-col pl-[92px] bg-[var(--sc-surface)] border-r border-[var(--sc-border)]">
+              <div className="bg-[var(--sc-bg)] px-2.5 py-1.5 border-b border-[var(--sc-border)] flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[var(--sc-text-meta)]">Mode Double :</span>
+                  {([30, 50, 70] as const).map((r) => (
+                    <Button key={r} size="sm" variant={splitRatio === r ? "primary" : "secondary"} onClick={() => setSplitRatio(r)}>
+                      {r}%
+                    </Button>
+                  ))}
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setSplitView(false)} aria-label="Fermer le mode double">
+                  <PanelRightClose className="w-4 h-4" />
+                </Button>
               </div>
               <div className="flex-1 min-h-0">
                 <PdfViewerPanel doc={activeDoc} onExtractImageToCanvas={insertImageToCanvas} />
@@ -754,7 +759,7 @@ export const MagicBoardPage: React.FC = () => {
           )}
 
           {/* CENTRAL INFINITE KONVA CANVAS */}
-          <div ref={canvasWrapRef} className="flex-1 h-full relative bg-[#FFFFFF]">
+          <div ref={canvasWrapRef} className="flex-1 min-w-0 h-full relative overflow-hidden bg-[#FFFFFF]">
             <Stage
               ref={stageRef}
               width={stageSize.width}
@@ -923,79 +928,79 @@ export const MagicBoardPage: React.FC = () => {
                 ))}
               </aside>
             )}
-
-            {/* BOTTOM FLOATING DARK NAVY DOCK */}
-            {!presentationMode && (
-              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-[#0F1F38] text-white rounded-2xl px-3 py-1.5 flex flex-wrap items-center gap-1.5 shadow-xl max-w-[92%]">
-                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))} aria-label="Zoom -">
-                  <ZoomOut className="w-4 h-4" />
-                </Button>
-                <span className="text-xs font-semibold px-1">{Math.round(stageScale * 100)}%</span>
-                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))} aria-label="Zoom +">
-                  <ZoomIn className="w-4 h-4" />
-                </Button>
-                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => { setStageScale(1); setStagePos({ x: 0, y: 0 }); }} aria-label="Réinitialiser la vue">
-                  <RotateCcw className="w-4 h-4" />
-                </Button>
-
-                <span className="h-5 w-px bg-white/20 mx-1" />
-
-                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.max(0, i - 1))} disabled={pageIdx === 0} aria-label="Page précédente">
-                  <ChevronLeft className="w-4 h-4" />
-                </Button>
-                <span className="text-xs font-semibold px-1">
-                  {pageIdx + 1} / {pages.length}
-                </span>
-                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))} disabled={pageIdx === pages.length - 1} aria-label="Page suivante">
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="!text-white hover:!bg-white/10"
-                  onClick={() => {
-                    setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
-                    setPageIdx(pages.length);
-                  }}
-                  aria-label="Nouvelle page"
-                >
-                  <Plus className="w-4 h-4" />
-                </Button>
-
-                <span className="h-5 w-px bg-white/20 mx-1" />
-
-                <Button
-                  size="sm"
-                  variant={splitView ? "primary" : "ghost"}
-                  className="!text-white"
-                  onClick={() => setSplitView(!splitView)}
-                  actionId="dock:split"
-                >
-                  <Columns2 className="w-4 h-4" /> <span className="hidden md:inline">Mode Double</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant={spotlightOn ? "primary" : "ghost"}
-                  className="!text-white"
-                  onClick={() => setSpotlightOn(!spotlightOn)}
-                  actionId="dock:spotlight"
-                >
-                  <Focus className="w-4 h-4" /> <span className="hidden md:inline">Spotlight</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => {
-                    setPresentationMode(true);
-                    document.documentElement.requestFullscreen?.().catch(() => {});
-                  }}
-                  actionId="dock:presentation"
-                >
-                  <Maximize2 className="w-4 h-4" /> <span className="hidden md:inline">Présentation</span>
-                </Button>
-              </div>
-            )}
           </div>
+
+          {/* BOTTOM FLOATING DARK NAVY DOCK (centré sur tout l'espace de travail pour ne jamais être coupé en Mode Double) */}
+          {!presentationMode && (
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-[#0F1F38]/95 backdrop-blur-md text-white rounded-2xl px-3 py-1.5 flex flex-wrap items-center justify-center gap-1.5 shadow-2xl border border-white/10 max-w-[calc(100vw-220px)]">
+              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))} aria-label="Zoom -">
+                <ZoomOut className="w-4 h-4" />
+              </Button>
+              <span className="text-xs font-semibold px-1">{Math.round(stageScale * 100)}%</span>
+              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))} aria-label="Zoom +">
+                <ZoomIn className="w-4 h-4" />
+              </Button>
+              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => { setStageScale(1); setStagePos({ x: 0, y: 0 }); }} aria-label="Réinitialiser la vue">
+                <RotateCcw className="w-4 h-4" />
+              </Button>
+
+              <span className="h-5 w-px bg-white/20 mx-1" />
+
+              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.max(0, i - 1))} disabled={pageIdx === 0} aria-label="Page précédente">
+                <ChevronLeft className="w-4 h-4" />
+              </Button>
+              <span className="text-xs font-semibold px-1">
+                {pageIdx + 1} / {pages.length}
+              </span>
+              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))} disabled={pageIdx === pages.length - 1} aria-label="Page suivante">
+                <ChevronRight className="w-4 h-4" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="!text-white hover:!bg-white/10"
+                onClick={() => {
+                  setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
+                  setPageIdx(pages.length);
+                }}
+                aria-label="Nouvelle page"
+              >
+                <Plus className="w-4 h-4" />
+              </Button>
+
+              <span className="h-5 w-px bg-white/20 mx-1" />
+
+              <Button
+                size="sm"
+                variant={splitView ? "primary" : "ghost"}
+                className="!text-white"
+                onClick={() => setSplitView(!splitView)}
+                actionId="dock:split"
+              >
+                <Columns2 className="w-4 h-4" /> <span className="hidden md:inline">Mode Double</span>
+              </Button>
+              <Button
+                size="sm"
+                variant={spotlightOn ? "primary" : "ghost"}
+                className="!text-white"
+                onClick={() => setSpotlightOn(!spotlightOn)}
+                actionId="dock:spotlight"
+              >
+                <Focus className="w-4 h-4" /> <span className="hidden md:inline">Spotlight</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setPresentationMode(true);
+                  document.documentElement.requestFullscreen?.().catch(() => {});
+                }}
+                actionId="dock:presentation"
+              >
+                <Maximize2 className="w-4 h-4" /> <span className="hidden md:inline">Présentation</span>
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}

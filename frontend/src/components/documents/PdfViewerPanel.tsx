@@ -22,8 +22,11 @@ type FitMode = "page" | "width" | "manual";
 export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractImageToCanvas, onPageTextExtracted }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const activeRenderRef = useRef<pdfjsLib.RenderTask | null>(null);
+
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageNum, setPageNum] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
   const [numPages, setNumPages] = useState(0);
   const [fitMode, setFitMode] = useState<FitMode>("page");
   const [scale, setScale] = useState(1);
@@ -33,6 +36,10 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
   const [error, setError] = useState<string | null>(null);
   const [imgFallbackUrl, setImgFallbackUrl] = useState<string | null>(null);
   const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    setPageInput(String(pageNum));
+  }, [pageNum]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -101,9 +108,20 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
-    let renderTask: any = null;
 
     const renderPage = async () => {
+      // Attendre l'annulation propre d'un rendu précédent avant de réutiliser le canvas
+      if (activeRenderRef.current) {
+        try {
+          activeRenderRef.current.cancel();
+          await activeRenderRef.current.promise.catch(() => {});
+        } catch {
+          // ignore
+        }
+        activeRenderRef.current = null;
+      }
+      if (cancelled) return;
+
       const page = await pdfDoc.getPage(pageNum);
       if (cancelled) return;
 
@@ -121,8 +139,9 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
       setEffectiveScale(targetScale);
 
       const viewport = page.getViewport({ scale: targetScale, rotation });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const canvas = canvasRef.current!;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const canvas = canvasRef.current;
+      if (!canvas || cancelled) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
@@ -132,8 +151,12 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
       canvas.style.height = `${Math.floor(viewport.height)}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      renderTask = page.render({ canvasContext: ctx, viewport });
-      await renderTask.promise.catch(() => {});
+      const task = page.render({ canvasContext: ctx, viewport });
+      activeRenderRef.current = task;
+      await task.promise.catch(() => {});
+      if (activeRenderRef.current === task) {
+        activeRenderRef.current = null;
+      }
 
       if (!cancelled && onPageTextExtracted) {
         try {
@@ -154,9 +177,15 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
     renderPage();
     return () => {
       cancelled = true;
-      renderTask?.cancel?.();
+      if (activeRenderRef.current) {
+        try {
+          activeRenderRef.current.cancel();
+        } catch {
+          // ignore
+        }
+      }
     };
-  }, [pdfDoc, pageNum, scale, fitMode, rotation, boxSize]);
+  }, [pdfDoc, pageNum, scale, fitMode, rotation, boxSize, onPageTextExtracted]);
 
   if (!doc) {
     return (
@@ -177,24 +206,55 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
     }
   };
 
+  const commitPageJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const n = parseInt(pageInput, 10);
+    if (Number.isFinite(n) && numPages > 0) {
+      setPageNum(Math.max(1, Math.min(numPages, n)));
+    } else {
+      setPageInput(String(pageNum));
+    }
+  };
+
   return (
     <div className="flex flex-col h-full bg-[var(--sc-surface)]">
       {/* Document Controls */}
       <div className="px-2.5 py-2 border-b border-[var(--sc-border)] flex flex-wrap items-center justify-between gap-1.5 sc-action-group">
-        <span className="font-semibold text-xs truncate max-w-[150px]" title={doc.name}>
+        <span className="font-semibold text-xs truncate max-w-[140px]" title={doc.name}>
           {doc.name}
         </span>
 
         <div className="flex flex-wrap items-center gap-1 sc-action-group">
           {pdfDoc && (
             <>
-              <Button size="sm" variant="secondary" disabled={pageNum <= 1} onClick={() => setPageNum((p) => Math.max(1, p - 1))} aria-label="Page précédente">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pageNum <= 1}
+                onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+                aria-label="Page précédente"
+              >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </Button>
-              <span className="text-xs font-semibold px-1 tabular-nums">
-                {pageNum} / {numPages}
-              </span>
-              <Button size="sm" variant="secondary" disabled={pageNum >= numPages} onClick={() => setPageNum((p) => Math.min(numPages, p + 1))} aria-label="Page suivante">
+              <form onSubmit={commitPageJump} className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  onBlur={commitPageJump}
+                  aria-label="Numéro de page PDF"
+                  className="w-10 text-center text-xs font-semibold rounded-md border border-[var(--sc-border)] bg-[var(--sc-bg)] py-1 tabular-nums"
+                />
+                <span className="text-xs font-semibold text-[var(--sc-text-meta)] tabular-nums">/ {numPages}</span>
+              </form>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pageNum >= numPages}
+                onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+                aria-label="Page suivante"
+              >
                 <ChevronRight className="w-3.5 h-3.5" />
               </Button>
             </>
@@ -202,11 +262,20 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
           <Button
             size="sm"
             variant={fitMode === "page" ? "primary" : "secondary"}
-            onClick={() => setFitMode(fitMode === "page" ? "width" : "page")}
-            title={fitMode === "page" ? "Ajuster à la largeur" : "Voir la page entière"}
+            onClick={() => setFitMode("page")}
+            title="Voir la page entière"
           >
-            {fitMode === "page" ? <Maximize className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{fitMode === "page" ? "Page" : "Largeur"}</span>
+            <Maximize className="w-3.5 h-3.5" />
+            <span>Page</span>
+          </Button>
+          <Button
+            size="sm"
+            variant={fitMode === "width" ? "primary" : "secondary"}
+            onClick={() => setFitMode("width")}
+            title="Ajuster à la largeur"
+          >
+            <Minimize2 className="w-3.5 h-3.5" />
+            <span>Largeur</span>
           </Button>
           <Button
             size="sm"
@@ -246,7 +315,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
       {/* Document Viewport */}
       <div
         ref={viewportRef}
-        className="flex-1 min-h-0 overflow-auto p-3 flex items-center justify-center bg-[var(--sc-bg)]"
+        className="flex-1 min-h-0 overflow-auto p-3 flex flex-col items-center bg-[var(--sc-bg)]"
       >
         {loading && <LoadingSkeleton label="Rendu haute qualité du document..." />}
         {error && <ErrorState message={error} />}
@@ -258,11 +327,11 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
               transform: fitMode === "manual" ? `scale(${scale}) rotate(${rotation}deg)` : `rotate(${rotation}deg)`,
               transformOrigin: "center center",
             }}
-            className="max-w-full max-h-full object-contain rounded-lg shadow border border-[var(--sc-border)]"
+            className="my-auto max-w-full max-h-full object-contain rounded-lg shadow border border-[var(--sc-border)]"
           />
         )}
         {!loading && !error && pdfDoc && (
-          <canvas ref={canvasRef} className="shadow-lg rounded-md bg-white border border-[var(--sc-border)]" />
+          <canvas ref={canvasRef} className="my-auto shadow-lg rounded-md bg-white border border-[var(--sc-border)] shrink-0" />
         )}
       </div>
     </div>

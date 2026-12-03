@@ -177,7 +177,7 @@ export const MagicBoardPage: React.FC = () => {
 
   // Split View PDF
   const [splitView, setSplitView] = useState(Boolean(searchParams.get("doc")));
-  const [splitRatio, setSplitRatio] = useState<30 | 50 | 70>(45 as any);
+  const [splitRatio, setSplitRatio] = useState<30 | 50 | 70>(50);
   const [activeDocId, setActiveDocId] = useState<string | null>(searchParams.get("doc") || docs[0]?.id || null);
   const [pdfPageText, setPdfPageText] = useState("");
 
@@ -1364,13 +1364,35 @@ export const MagicBoardPage: React.FC = () => {
 
               <span className="h-5 w-px bg-white/20 mx-1" />
 
-              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.max(0, i - 1))} disabled={pageIdx === 0} aria-label="Page précédente">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="!text-white hover:!bg-white/10"
+                onClick={() => {
+                  const next = Math.max(0, pageIdx - 1);
+                  setPageIdx(next);
+                  showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
+                }}
+                disabled={pageIdx === 0}
+                aria-label="Page précédente"
+              >
                 <ChevronLeft className="w-4 h-4" />
               </Button>
-              <span className="text-xs font-semibold px-1">
+              <span className="text-xs font-semibold px-1 tabular-nums">
                 {pageIdx + 1} / {pages.length}
               </span>
-              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))} disabled={pageIdx === pages.length - 1} aria-label="Page suivante">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="!text-white hover:!bg-white/10"
+                onClick={() => {
+                  const next = Math.min(pages.length - 1, pageIdx + 1);
+                  setPageIdx(next);
+                  showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
+                }}
+                disabled={pageIdx === pages.length - 1}
+                aria-label="Page suivante"
+              >
                 <ChevronRight className="w-4 h-4" />
               </Button>
               <Button
@@ -1378,8 +1400,10 @@ export const MagicBoardPage: React.FC = () => {
                 variant="ghost"
                 className="!text-white hover:!bg-white/10"
                 onClick={() => {
+                  const nextIdx = pages.length;
                   setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
-                  setPageIdx(pages.length);
+                  setPageIdx(nextIdx);
+                  showToast(`Page ${nextIdx + 1} créée`);
                 }}
                 aria-label="Nouvelle page"
               >

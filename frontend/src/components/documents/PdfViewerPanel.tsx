@@ -19,10 +19,147 @@ interface PdfViewerPanelProps {
 
 type FitMode = "page" | "width" | "manual";
 
-export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractImageToCanvas, onPageTextExtracted }) => {
+const PdfPageItem: React.FC<{
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  fitMode: FitMode;
+  manualScale: number;
+  rotation: number;
+  boxSize: { w: number; h: number };
+  onRegisterRef: (pageNum: number, el: HTMLDivElement | null, canvas: HTMLCanvasElement | null) => void;
+  onScaleComputed?: (s: number) => void;
+  onTextExtracted?: (text: string) => void;
+  isCurrent: boolean;
+}> = ({
+  pdfDoc,
+  pageNumber,
+  fitMode,
+  manualScale,
+  rotation,
+  boxSize,
+  onRegisterRef,
+  onScaleComputed,
+  onTextExtracted,
+  isCurrent,
+}) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const [visible, setVisible] = useState(pageNumber <= 2);
+
+  useEffect(() => {
+    onRegisterRef(pageNumber, wrapRef.current, canvasRef.current);
+    return () => onRegisterRef(pageNumber, null, null);
+  }, [pageNumber, onRegisterRef]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: "500px 0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !canvasRef.current) return;
+    let cancelled = false;
+
+    const render = async () => {
+      if (activeTaskRef.current) {
+        try {
+          activeTaskRef.current.cancel();
+          await activeTaskRef.current.promise.catch(() => {});
+        } catch {
+          // ignore
+        }
+        activeTaskRef.current = null;
+      }
+      if (cancelled) return;
+
+      const page = await pdfDoc.getPage(pageNumber);
+      if (cancelled) return;
+
+      const baseVp = page.getViewport({ scale: 1, rotation });
+      const availW = Math.max(200, boxSize.w - 32);
+      const availH = Math.max(200, boxSize.h - 32);
+
+      let targetScale = manualScale;
+      if (fitMode === "page" && boxSize.w > 0 && boxSize.h > 0) {
+        targetScale = Math.min(availW / baseVp.width, availH / baseVp.height);
+      } else if (fitMode === "width" && boxSize.w > 0) {
+        targetScale = availW / baseVp.width;
+      }
+      targetScale = Math.max(0.25, Math.min(3.0, targetScale));
+      if (isCurrent) onScaleComputed?.(targetScale);
+
+      const viewport = page.getViewport({ scale: targetScale, rotation });
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const canvas = canvasRef.current;
+      if (!canvas || cancelled) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const task = page.render({ canvasContext: ctx, viewport });
+      activeTaskRef.current = task;
+      await task.promise.catch(() => {});
+      if (activeTaskRef.current === task) activeTaskRef.current = null;
+
+      if (!cancelled && isCurrent && onTextExtracted) {
+        try {
+          const tc = await page.getTextContent();
+          const txt = tc.items
+            .map((it: any) => ("str" in it ? it.str : ""))
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 3000);
+          onTextExtracted(txt);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    render();
+    return () => {
+      cancelled = true;
+      if (activeTaskRef.current) {
+        try {
+          activeTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [visible, pdfDoc, pageNumber, fitMode, manualScale, rotation, boxSize, isCurrent, onScaleComputed, onTextExtracted]);
+
+  return (
+    <div ref={wrapRef} data-pdf-page={pageNumber} className="flex flex-col items-center gap-1 shrink-0">
+      <canvas
+        ref={canvasRef}
+        className={`shadow-lg rounded-md bg-white border ${
+          isCurrent ? "border-[var(--sc-accent)] ring-2 ring-[var(--sc-accent)]/25" : "border-[var(--sc-border)]"
+        }`}
+      />
+      <span className="text-[10px] font-semibold text-[var(--sc-text-meta)]">Page {pageNumber}</span>
+    </div>
+  );
+};
+
+export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractImageToCanvas, onPageTextExtracted }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const activeRenderRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const pageElsRef = useRef<Map<number, { wrap: HTMLDivElement | null; canvas: HTMLCanvasElement | null }>>(new Map());
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageNum, setPageNum] = useState(1);
@@ -44,9 +181,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const update = () => {
-      setBoxSize({ w: el.clientWidth, h: el.clientHeight });
-    };
+    const update = () => setBoxSize({ w: el.clientWidth, h: el.clientHeight });
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -105,87 +240,41 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
     };
   }, [doc]);
 
-  useEffect(() => {
-    if (!pdfDoc || !canvasRef.current) return;
-    let cancelled = false;
-
-    const renderPage = async () => {
-      // Attendre l'annulation propre d'un rendu précédent avant de réutiliser le canvas
-      if (activeRenderRef.current) {
-        try {
-          activeRenderRef.current.cancel();
-          await activeRenderRef.current.promise.catch(() => {});
-        } catch {
-          // ignore
-        }
-        activeRenderRef.current = null;
+  const registerPageRef = React.useCallback(
+    (pNum: number, wrap: HTMLDivElement | null, canvas: HTMLCanvasElement | null) => {
+      if (!wrap && !canvas) {
+        pageElsRef.current.delete(pNum);
+      } else {
+        pageElsRef.current.set(pNum, { wrap, canvas });
       }
-      if (cancelled) return;
+    },
+    []
+  );
 
-      const page = await pdfDoc.getPage(pageNum);
-      if (cancelled) return;
+  const goToPage = (target: number) => {
+    if (numPages <= 0) return;
+    const clamped = Math.max(1, Math.min(numPages, target));
+    setPageNum(clamped);
+    const entry = pageElsRef.current.get(clamped);
+    entry?.wrap?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
-      const baseVp = page.getViewport({ scale: 1, rotation });
-      const availW = Math.max(200, boxSize.w - 24);
-      const availH = Math.max(200, boxSize.h - 24);
-
-      let targetScale = scale;
-      if (fitMode === "page" && boxSize.w > 0 && boxSize.h > 0) {
-        targetScale = Math.min(availW / baseVp.width, availH / baseVp.height);
-      } else if (fitMode === "width" && boxSize.w > 0) {
-        targetScale = availW / baseVp.width;
+  const handleViewportScroll = () => {
+    const vp = viewportRef.current;
+    if (!vp || numPages === 0) return;
+    const vpTop = vp.getBoundingClientRect().top;
+    let closest = pageNum;
+    let bestDist = Infinity;
+    pageElsRef.current.forEach((val, pNum) => {
+      if (!val.wrap) return;
+      const dist = Math.abs(val.wrap.getBoundingClientRect().top - vpTop);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closest = pNum;
       }
-      targetScale = Math.max(0.25, Math.min(3.0, targetScale));
-      setEffectiveScale(targetScale);
-
-      const viewport = page.getViewport({ scale: targetScale, rotation });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const canvas = canvasRef.current;
-      if (!canvas || cancelled) return;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const task = page.render({ canvasContext: ctx, viewport });
-      activeRenderRef.current = task;
-      await task.promise.catch(() => {});
-      if (activeRenderRef.current === task) {
-        activeRenderRef.current = null;
-      }
-
-      if (!cancelled && onPageTextExtracted) {
-        try {
-          const tc = await page.getTextContent();
-          const txt = tc.items
-            .map((it: any) => ("str" in it ? it.str : ""))
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 3000);
-          onPageTextExtracted(txt);
-        } catch {
-          // ignore
-        }
-      }
-    };
-
-    renderPage();
-    return () => {
-      cancelled = true;
-      if (activeRenderRef.current) {
-        try {
-          activeRenderRef.current.cancel();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [pdfDoc, pageNum, scale, fitMode, rotation, boxSize, onPageTextExtracted]);
+    });
+    if (closest !== pageNum) setPageNum(closest);
+  };
 
   if (!doc) {
     return (
@@ -201,8 +290,9 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
       onExtractImageToCanvas(imgFallbackUrl);
       return;
     }
-    if (canvasRef.current) {
-      onExtractImageToCanvas(canvasRef.current.toDataURL("image/png"));
+    const canvas = pageElsRef.current.get(pageNum)?.canvas;
+    if (canvas) {
+      onExtractImageToCanvas(canvas.toDataURL("image/png"));
     }
   };
 
@@ -210,7 +300,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
     e.preventDefault();
     const n = parseInt(pageInput, 10);
     if (Number.isFinite(n) && numPages > 0) {
-      setPageNum(Math.max(1, Math.min(numPages, n)));
+      goToPage(n);
     } else {
       setPageInput(String(pageNum));
     }
@@ -231,7 +321,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
                 size="sm"
                 variant="secondary"
                 disabled={pageNum <= 1}
-                onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+                onClick={() => goToPage(pageNum - 1)}
                 aria-label="Page précédente"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
@@ -252,7 +342,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
                 size="sm"
                 variant="secondary"
                 disabled={pageNum >= numPages}
-                onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+                onClick={() => goToPage(pageNum + 1)}
                 aria-label="Page suivante"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -261,21 +351,12 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
           )}
           <Button
             size="sm"
-            variant={fitMode === "page" ? "primary" : "secondary"}
-            onClick={() => setFitMode("page")}
-            title="Voir la page entière"
+            variant={fitMode !== "manual" ? "primary" : "secondary"}
+            onClick={() => setFitMode((m) => (m === "page" ? "width" : "page"))}
+            title="Basculer entre Page entière et Pleine largeur"
           >
-            <Maximize className="w-3.5 h-3.5" />
-            <span>Page</span>
-          </Button>
-          <Button
-            size="sm"
-            variant={fitMode === "width" ? "primary" : "secondary"}
-            onClick={() => setFitMode("width")}
-            title="Ajuster à la largeur"
-          >
-            <Minimize2 className="w-3.5 h-3.5" />
-            <span>Largeur</span>
+            {fitMode === "page" ? <Maximize className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+            <span>{fitMode === "page" ? "Page" : "Largeur"}</span>
           </Button>
           <Button
             size="sm"
@@ -312,10 +393,11 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
         </div>
       </div>
 
-      {/* Document Viewport */}
+      {/* Document Viewport (défilement continu de toutes les pages) */}
       <div
         ref={viewportRef}
-        className="flex-1 min-h-0 overflow-auto p-3 flex flex-col items-center bg-[var(--sc-bg)]"
+        onScroll={handleViewportScroll}
+        className="flex-1 min-h-0 overflow-auto p-3 flex flex-col items-center gap-4 bg-[var(--sc-bg)]"
       >
         {loading && <LoadingSkeleton label="Rendu haute qualité du document..." />}
         {error && <ErrorState message={error} />}
@@ -330,9 +412,24 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
             className="my-auto max-w-full max-h-full object-contain rounded-lg shadow border border-[var(--sc-border)]"
           />
         )}
-        {!loading && !error && pdfDoc && (
-          <canvas ref={canvasRef} className="my-auto shadow-lg rounded-md bg-white border border-[var(--sc-border)] shrink-0" />
-        )}
+        {!loading &&
+          !error &&
+          pdfDoc &&
+          Array.from({ length: numPages }, (_, idx) => idx + 1).map((pNum) => (
+            <PdfPageItem
+              key={pNum}
+              pdfDoc={pdfDoc}
+              pageNumber={pNum}
+              fitMode={fitMode}
+              manualScale={scale}
+              rotation={rotation}
+              boxSize={boxSize}
+              isCurrent={pNum === pageNum}
+              onRegisterRef={registerPageRef}
+              onScaleComputed={setEffectiveScale}
+              onTextExtracted={onPageTextExtracted}
+            />
+          ))}
       </div>
     </div>
   );

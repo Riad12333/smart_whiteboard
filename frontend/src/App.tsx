@@ -3,12 +3,12 @@ import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppProviders } from "@/contexts/AppProviders";
 import { MagicShell } from "@/components/magicboard/MagicShell";
 import { HandCursor } from "@/components/shared/HandCursor";
-import { CoursesPage } from "@/pages/courses/CoursesPage";
 import { LibraryPage } from "@/pages/library/LibraryPage";
 import { LessonPlannerPage } from "@/pages/planner/LessonPlannerPage";
 import { MagicBoardPage } from "@/pages/magicboard/MagicBoardPage";
 import { StudentsPage } from "@/pages/attendance/StudentsPage";
 import { AttendancePage } from "@/pages/attendance/AttendancePage";
+import { CheckinPage } from "@/pages/attendance/CheckinPage";
 import { RandomPickerPage } from "@/pages/picker/RandomPickerPage";
 import { RecordingsPage } from "@/pages/recordings/RecordingsPage";
 import { NotesPage } from "@/pages/notes/NotesPage";
@@ -30,12 +30,13 @@ const AppRoutes: React.FC = () => {
       <Routes>
         <Route path="/" element={<MagicBoardPage />} />
         <Route path="/studio" element={<MagicBoardPage />} />
+        <Route path="/checkin" element={<CheckinPage />} />
         <Route
           path="*"
           element={
             <MagicShell>
               <Routes>
-                <Route path="/courses" element={<CoursesPage />} />
+                <Route path="/courses" element={<Navigate to="/" replace />} />
                 <Route path="/library" element={<LibraryPage />} />
                 <Route path="/planner" element={<LessonPlannerPage />} />
                 <Route path="/students" element={<StudentsPage />} />

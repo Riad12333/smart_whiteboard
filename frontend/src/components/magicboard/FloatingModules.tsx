@@ -35,6 +35,13 @@ import { AiProvider, AiService, CourseService, LibraryService, RecordingService,
 import { Course, LibraryDocument, RecordingItem, Student } from "@/services/mock/types";
 import { idbDeleteFile, idbGetFile } from "@/services/storage";
 import { parseStudentsFile } from "@/utils/studentImport";
+import {
+  deriveRoomPin,
+  deriveSlotToken,
+  getNtfyTopic,
+  getSlotSecondsRemaining,
+  getTimeSlot,
+} from "@/utils/attendanceCrypto";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
 
 /* ==================== 1. Bibliothèque de cours ==================== */
@@ -410,91 +417,183 @@ export const LibraryFloatingPanel: React.FC<{
   );
 };
 
-/* ==================== 2. Présence (QR Code) ==================== */
+/* ==================== 2. Présence (QR Code Anti-Triche) ==================== */
+interface PresentEntry {
+  id: string;
+  matricule: string;
+  fullName: string;
+  time: string;
+}
+
 export const AttendanceFloatingPanel: React.FC<{
   onClose: () => void;
   onToast: (msg: string) => void;
 }> = ({ onClose, onToast }) => {
-  const students = StudentService.list();
-  const [token, setToken] = useState(() => Math.random().toString(36).slice(2, 8).toUpperCase());
+  const [sessionId] = useState(() => `S${Date.now().toString(36).slice(-5).toUpperCase()}`);
+  const [secret, setSecret] = useState(() => Math.random().toString(36).slice(2, 10).toUpperCase());
+  const [slot, setSlot] = useState(() => getTimeSlot());
+  const [slotSec, setSlotSec] = useState(() => getSlotSecondsRemaining());
   const [qrUrl, setQrUrl] = useState("");
-  const [secondsLeft, setSecondsLeft] = useState(765);
-  const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
+  const [geoLock, setGeoLock] = useState<string | null>(null);
+  const [presentList, setPresentList] = useState<PresentEntry[]>([]);
 
-  const checkInUrl = `https://smart-classroom.usthb.dz/checkin?token=${token}`;
+  const sig = deriveSlotToken(sessionId, secret, slot);
+  const roomPin = deriveRoomPin(sessionId, secret, slot);
 
+  const baseAppUrl = `${window.location.origin}${window.location.pathname}`;
+  const checkInUrl = `${baseAppUrl}#/checkin?s=${encodeURIComponent(sessionId)}&k=${encodeURIComponent(secret)}&t=${slot}&sig=${sig}${
+    geoLock ? `&g=${encodeURIComponent(geoLock)}` : ""
+  }`;
+
+  // Rotation automatique toutes les 15 secondes
   useEffect(() => {
-    QRCode.toDataURL(checkInUrl, { width: 170, margin: 1 }).then(setQrUrl);
-  }, [checkInUrl]);
-
-  useEffect(() => {
-    const id = setInterval(() => setSecondsLeft((s) => Math.max(0, s - 1)), 1000);
+    const id = setInterval(() => {
+      setSlot(getTimeSlot());
+      setSlotSec(getSlotSecondsRemaining());
+    }, 500);
     return () => clearInterval(id);
   }, []);
 
-  const simulateScan = () => {
-    const next = students.find((s) => !confirmedIds.includes(s.id));
-    if (!next) {
-      onToast("Tous les étudiants de la liste ont validé");
+  useEffect(() => {
+    QRCode.toDataURL(checkInUrl, { width: 180, margin: 1 }).then(setQrUrl);
+  }, [checkInUrl]);
+
+  // Écoute temps réel des validations étudiantes via ntfy.sh (sans backend)
+  useEffect(() => {
+    const topic = getNtfyTopic(sessionId, secret);
+    const es = new EventSource(`https://ntfy.sh/${topic}/sse`);
+    es.onmessage = (ev) => {
+      try {
+        const outer = JSON.parse(ev.data);
+        if (outer.event !== "message" || !outer.message) return;
+        const entry = JSON.parse(outer.message) as PresentEntry;
+        if (!entry?.matricule) return;
+        setPresentList((prev) => {
+          if (prev.some((p) => p.matricule === entry.matricule)) return prev;
+          onToast(`Présence reçue : ${entry.fullName}`);
+          return [entry, ...prev];
+        });
+      } catch {
+        // ignore non-json heartbeat
+      }
+    };
+    return () => es.close();
+  }, [sessionId, secret, onToast]);
+
+  const toggleGeoLock = () => {
+    if (geoLock) {
+      setGeoLock(null);
+      onToast("Vérification GPS désactivée");
       return;
     }
-    setConfirmedIds((prev) => [...prev, next.id]);
-    onToast(`Présence simulée : ${next.fullName}`);
+    if (!("geolocation" in navigator)) {
+      onToast("Géolocalisation non disponible");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGeoLock(`${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`);
+        onToast("Rayon GPS salle activé (120m)");
+      },
+      () => onToast("Autorisation GPS refusée")
+    );
+  };
+
+  const exportCsv = () => {
+    const rows = ["Matricule,Nom,Heure", ...presentList.map((p) => `${p.matricule},"${p.fullName}",${p.time}`)];
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `presences_${sessionId}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
     <FloatingWindow
-      title="Présence (QR Code)"
+      title="Présence Anti-Triche"
       icon={<QrCode className="w-4 h-4" />}
-      isSimulation
-      badgeText="En cours"
+      badgeText="Rotatif 15s"
       onClose={onClose}
-      className="w-[340px]"
+      className="w-[370px] max-h-[80vh]"
     >
-      <div className="flex items-center gap-4">
-        {qrUrl && (
-          <img src={qrUrl} alt="QR Code Présence" className="w-32 h-32 rounded-xl border border-[var(--sc-border)] bg-white p-1" />
-        )}
-        <div className="flex-1 space-y-2">
-          <div>
-            <div className="text-xs text-[var(--sc-text-meta)]">Temps restant</div>
-            <div className="text-xl font-bold font-mono">
-              {String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:{String(secondsLeft % 60).padStart(2, "0")}
+      <div className="space-y-3">
+        <div className="flex items-center gap-3.5">
+          {qrUrl && (
+            <img src={qrUrl} alt="QR Code Présence" className="w-32 h-32 rounded-xl border border-[var(--sc-border)] bg-white p-1 shrink-0" />
+          )}
+          <div className="flex-1 space-y-2">
+            <div className="p-2 rounded-xl bg-[#0F1F38] text-white text-center">
+              <div className="text-[10px] uppercase tracking-wider text-slate-300">Code Salle (15s)</div>
+              <div className="text-3xl font-mono font-extrabold tracking-widest text-emerald-400">{roomPin}</div>
             </div>
-          </div>
-          <div>
-            <div className="text-xs text-[var(--sc-text-meta)]">Présents</div>
-            <div className="text-lg font-bold text-[var(--sc-accent)]">
-              {confirmedIds.length} / {students.length}
+            <div>
+              <div className="flex justify-between text-[11px] text-[var(--sc-text-meta)] mb-1">
+                <span>Renouvellement</span>
+                <span className="font-mono font-bold">{slotSec}s</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--sc-border)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--sc-accent)] transition-all duration-300"
+                  style={{ width: `${(slotSec / 15) * 100}%` }}
+                />
+              </div>
+            </div>
+            <div className="text-xs font-semibold text-[var(--sc-text-primary)]">
+              Présents : <span className="text-[var(--sc-accent)] font-bold">{presentList.length}</span>
             </div>
           </div>
         </div>
-      </div>
 
-      <div className="flex flex-wrap gap-2 mt-3 sc-action-group">
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            navigator.clipboard?.writeText(checkInUrl);
-            onToast("Lien copié");
-          }}
-        >
-          <Copy className="w-3.5 h-3.5" /> Copier lien
-        </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            setToken(Math.random().toString(36).slice(2, 8).toUpperCase());
-            setSecondsLeft(765);
-          }}
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Régénérer
-        </Button>
-        <Button size="sm" variant="primary" className="w-full" onClick={simulateScan} actionId="qr:sim-scan">
-          <UserCheck className="w-4 h-4" /> Simuler scan (Démo)
-        </Button>
+        <div className="flex flex-wrap gap-1.5 sc-action-group">
+          <Button
+            size="sm"
+            variant={geoLock ? "primary" : "secondary"}
+            onClick={toggleGeoLock}
+            actionId="qr:geo"
+          >
+            {geoLock ? "GPS Actif (120m)" : "Activer GPS Salle"}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              navigator.clipboard?.writeText(checkInUrl);
+              onToast("Lien copié");
+            }}
+          >
+            <Copy className="w-3.5 h-3.5" /> Lien
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setSecret(Math.random().toString(36).slice(2, 10).toUpperCase());
+              onToast("Session régénérée");
+            }}
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </Button>
+          {presentList.length > 0 && (
+            <Button size="sm" variant="primary" onClick={exportCsv}>
+              <Download className="w-3.5 h-3.5" /> CSV
+            </Button>
+          )}
+        </div>
+
+        {presentList.length > 0 && (
+          <div className="space-y-1 max-h-32 overflow-y-auto border-t border-[var(--sc-border)] pt-2">
+            {presentList.map((p) => (
+              <div key={p.id} className="flex items-center justify-between text-xs px-2 py-1 rounded-lg bg-[var(--sc-bg)]">
+                <span className="font-medium truncate">
+                  {p.fullName} <span className="text-[var(--sc-text-meta)]">({p.matricule})</span>
+                </span>
+                <span className="text-[10px] font-mono text-emerald-600 shrink-0">{p.time}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </FloatingWindow>
   );

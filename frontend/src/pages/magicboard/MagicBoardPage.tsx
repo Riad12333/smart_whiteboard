@@ -709,7 +709,7 @@ export const MagicBoardPage: React.FC = () => {
             <div className="flex items-center gap-1.5 sc-action-group">
               <Button
                 size="sm"
-                variant={!overviewMode && !openLibrary ? "primary" : "ghost"}
+                variant={!openLibrary ? "primary" : "ghost"}
                 className="!text-white hover:!bg-white/10"
                 onClick={() => {
                   setOverviewMode(false);
@@ -722,16 +722,6 @@ export const MagicBoardPage: React.FC = () => {
               </Button>
               <Button
                 size="sm"
-                variant="ghost"
-                className="!text-white hover:!bg-white/10"
-                onClick={() => navigate("/courses")}
-                actionId="top:cours"
-              >
-                <BookOpen className="w-4 h-4" />
-                <span>Cours</span>
-              </Button>
-              <Button
-                size="sm"
                 variant={openLibrary ? "primary" : "ghost"}
                 className="!text-white hover:!bg-white/10"
                 onClick={() => setOpenLibrary(!openLibrary)}
@@ -739,16 +729,6 @@ export const MagicBoardPage: React.FC = () => {
               >
                 <FolderOpen className="w-4 h-4" />
                 <span>Documents</span>
-              </Button>
-              <Button
-                size="sm"
-                variant={overviewMode ? "primary" : "ghost"}
-                className="!text-white hover:!bg-white/10"
-                onClick={toggleOverview}
-                actionId="top:overview"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Vue d'ensemble</span>
               </Button>
             </div>
           </div>

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Square,
   Timer as TimerIcon,
+  Trash2,
   Upload,
   UserCheck,
   Video,
@@ -22,6 +23,7 @@ import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
 import { CourseService, LibraryService, StudentService } from "@/services/mock/services";
 import { LibraryDocument, Student } from "@/services/mock/types";
+import { parseStudentsFile } from "@/utils/studentImport";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
 
 /* ==================== 1. Bibliothèque de cours ==================== */
@@ -234,11 +236,53 @@ function cryptoRandomInt(max: number): number {
 
 export const PickerFloatingPanel: React.FC<{
   onClose: () => void;
-}> = ({ onClose }) => {
-  const students = StudentService.list();
+  onToast?: (msg: string) => void;
+}> = ({ onClose, onToast }) => {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [students, setStudents] = useState<Student[]>(() => StudentService.list());
+  const [nameInput, setNameInput] = useState("");
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
-  const [selected, setSelected] = useState<Student | null>(students[0] ?? null);
+  const [selected, setSelected] = useState<Student | null>(null);
+
+  const addNames = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parts = nameInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+
+    const added: Student[] = parts.map((fullName, i) => ({
+      id: `stu-${Date.now()}-${i}`,
+      matricule: `ETU-${students.length + i + 1}`,
+      fullName,
+      group: "G1",
+      email: "",
+    }));
+    const next = [...students, ...added];
+    StudentService.saveAll(next);
+    setStudents(next);
+    setNameInput("");
+    onToast?.(`${added.length} étudiant(s) ajouté(s)`);
+  };
+
+  const handleExcelImport = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const parsed = await parseStudentsFile(file);
+      if (parsed.length === 0) {
+        onToast?.("Aucun nom trouvé dans le fichier");
+        return;
+      }
+      const next = [...students, ...parsed];
+      StudentService.saveAll(next);
+      setStudents(next);
+      onToast?.(`${parsed.length} étudiant(s) importé(s)`);
+    } catch {
+      onToast?.("Erreur lors de la lecture du fichier Excel/CSV");
+    }
+  };
 
   const spin = () => {
     if (spinning || students.length === 0) return;
@@ -254,63 +298,114 @@ export const PickerFloatingPanel: React.FC<{
   };
 
   return (
-    <FloatingWindow title="Tirage au sort" icon={<Dices className="w-4 h-4" />} onClose={onClose} className="w-[360px]">
-      <div className="flex items-center gap-4">
-        <div className="relative w-36 h-36 shrink-0">
-          <div className="absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[7px] border-r-[7px] border-t-[12px] border-l-transparent border-r-transparent border-t-red-600 z-10" />
-          <svg
-            viewBox="0 0 200 200"
-            className="w-full h-full"
-            style={{
-              transform: `rotate(${rotation}deg)`,
-              transition: spinning ? "transform 2.8s cubic-bezier(0.15, 0.85, 0.25, 1)" : "none",
-            }}
-          >
-            {students.map((st, idx) => {
-              const angle = (2 * Math.PI) / students.length;
-              const start = idx * angle - Math.PI / 2;
-              const end = start + angle;
-              const x1 = 100 + 95 * Math.cos(start);
-              const y1 = 100 + 95 * Math.sin(start);
-              const x2 = 100 + 95 * Math.cos(end);
-              const y2 = 100 + 95 * Math.sin(end);
-              const mid = start + angle / 2;
-              const tx = 100 + 60 * Math.cos(mid);
-              const ty = 100 + 60 * Math.sin(mid);
-              return (
-                <g key={st.id}>
-                  <path
-                    d={`M100,100 L${x1},${y1} A95,95 0 ${angle > Math.PI ? 1 : 0},1 ${x2},${y2} Z`}
-                    fill={WHEEL_COLORS[idx % WHEEL_COLORS.length]}
-                    stroke="#FFF"
-                    strokeWidth="2"
-                  />
-                  <text
-                    x={tx}
-                    y={ty}
-                    fill="#FFF"
-                    fontSize="11"
-                    fontWeight="700"
-                    textAnchor="middle"
-                    dominantBaseline="middle"
-                    transform={`rotate(${(mid * 180) / Math.PI}, ${tx}, ${ty})`}
-                  >
-                    {st.fullName.split(" ")[0]}
-                  </text>
-                </g>
-              );
-            })}
-            <circle cx="100" cy="100" r="14" fill="#FFF" stroke="#0B1F3A" strokeWidth="3" />
-          </svg>
+    <FloatingWindow title="Tirage au sort" icon={<Dices className="w-4 h-4" />} onClose={onClose} className="w-[380px] max-h-[75vh]">
+      <div className="space-y-3">
+        {/* Manual input + Excel/CSV import */}
+        <form onSubmit={addNames} className="flex gap-1.5">
+          <Input
+            placeholder="Écrire nom(s) (ex: Amina, Yacine)"
+            value={nameInput}
+            onChange={(e) => setNameInput(e.target.value)}
+          />
+          <Button type="submit" size="sm" variant="primary">
+            Ajouter
+          </Button>
+        </form>
+
+        <div className="flex items-center justify-between gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv,.txt"
+            className="hidden"
+            onChange={(e) => handleExcelImport(e.target.files?.[0])}
+          />
+          <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()} actionId="picker:import-excel">
+            <Upload className="w-3.5 h-3.5" /> Importer Excel / CSV
+          </Button>
+          {students.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                StudentService.saveAll([]);
+                setStudents([]);
+                setSelected(null);
+              }}
+            >
+              <Trash2 className="w-3.5 h-3.5 text-[var(--sc-danger)]" /> Vider ({students.length})
+            </Button>
+          )}
         </div>
 
-        <div className="flex-1 space-y-2.5 text-center">
-          <div className="text-xs text-[var(--sc-text-meta)]">Étudiant sélectionné</div>
-          <div className="text-xl font-bold text-[var(--sc-accent)] truncate">{selected?.fullName ?? "—"}</div>
-          <Button size="sm" variant="primary" className="w-full" onClick={spin} disabled={spinning} actionId="picker:spin">
-            {spinning ? "Tirage..." : "Lancer le tirage"}
-          </Button>
-        </div>
+        {/* Wheel + Result */}
+        {students.length === 0 ? (
+          <div className="p-4 text-center text-xs text-[var(--sc-text-secondary)] rounded-xl border border-dashed border-[var(--sc-border)]">
+            Saisissez des noms ci-dessus ou importez un fichier Excel (`.xlsx`, `.csv`) pour lancer la roue.
+          </div>
+        ) : (
+          <div className="flex items-center gap-4 pt-1">
+            <div className="relative w-36 h-36 shrink-0">
+              <div className="absolute -top-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[7px] border-r-[7px] border-t-[12px] border-l-transparent border-r-transparent border-t-red-600 z-10" />
+              <svg
+                viewBox="0 0 200 200"
+                className="w-full h-full"
+                style={{
+                  transform: `rotate(${rotation}deg)`,
+                  transition: spinning ? "transform 2.8s cubic-bezier(0.15, 0.85, 0.25, 1)" : "none",
+                }}
+              >
+                {students.map((st, idx) => {
+                  const angle = (2 * Math.PI) / students.length;
+                  const start = idx * angle - Math.PI / 2;
+                  const end = start + angle;
+                  const x1 = 100 + 95 * Math.cos(start);
+                  const y1 = 100 + 95 * Math.sin(start);
+                  const x2 = 100 + 95 * Math.cos(end);
+                  const y2 = 100 + 95 * Math.sin(end);
+                  const mid = start + angle / 2;
+                  const tx = 100 + 60 * Math.cos(mid);
+                  const ty = 100 + 60 * Math.sin(mid);
+                  return (
+                    <g key={st.id}>
+                      {students.length === 1 ? (
+                        <circle cx="100" cy="100" r="95" fill={WHEEL_COLORS[0]} />
+                      ) : (
+                        <path
+                          d={`M100,100 L${x1},${y1} A95,95 0 ${angle > Math.PI ? 1 : 0},1 ${x2},${y2} Z`}
+                          fill={WHEEL_COLORS[idx % WHEEL_COLORS.length]}
+                          stroke="#FFF"
+                          strokeWidth="2"
+                        />
+                      )}
+                      <text
+                        x={students.length === 1 ? 100 : tx}
+                        y={students.length === 1 ? 65 : ty}
+                        fill="#FFF"
+                        fontSize="11"
+                        fontWeight="700"
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        transform={students.length === 1 ? undefined : `rotate(${(mid * 180) / Math.PI}, ${tx}, ${ty})`}
+                      >
+                        {st.fullName.split(" ")[0]}
+                      </text>
+                    </g>
+                  );
+                })}
+                <circle cx="100" cy="100" r="14" fill="#FFF" stroke="#0B1F3A" strokeWidth="3" />
+              </svg>
+            </div>
+
+            <div className="flex-1 space-y-2.5 text-center">
+              <div className="text-xs text-[var(--sc-text-meta)]">Étudiant sélectionné</div>
+              <div className="text-xl font-bold text-[var(--sc-accent)] truncate">{selected?.fullName ?? "—"}</div>
+              <Button size="sm" variant="primary" className="w-full" onClick={spin} disabled={spinning} actionId="picker:spin">
+                {spinning ? "Tirage..." : "Lancer le tirage"}
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     </FloatingWindow>
   );

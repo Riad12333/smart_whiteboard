@@ -1139,7 +1139,7 @@ export const MagicBoardPage: React.FC = () => {
           <div className="fixed right-5 top-20 z-40 flex flex-col gap-3 items-end max-h-[82vh] overflow-y-auto pointer-events-none">
             <div className="pointer-events-auto flex flex-col gap-3 items-end">
               {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
-              {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} />}
+              {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
               {openRecTimer && (
                 <RecordingTimerFloatingPanel
                   initialTab={openRecTimer}

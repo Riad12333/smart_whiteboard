@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
-import { RotateCcw, Shuffle, Sparkles } from "lucide-react";
+import React, { useMemo, useRef, useState } from "react";
+import { RotateCcw, Shuffle, Sparkles, Upload } from "lucide-react";
 import {
   Button,
   Card,
+  Input,
   Modal,
   Select,
   StatusBadge,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/DesignSystem";
 import { StudentService } from "@/services/mock/services";
 import { Student } from "@/services/mock/types";
+import { parseStudentsFile } from "@/utils/studentImport";
 
 const WHEEL_COLORS = ["#0B1F3A", "#047857", "#1971C2", "#334155", "#0F766E", "#1E40AF"];
 
@@ -20,7 +22,9 @@ function cryptoRandomInt(maxExclusive: number): number {
 }
 
 export const RandomPickerPage: React.FC = () => {
-  const allStudents = StudentService.list();
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [allStudents, setAllStudents] = useState<Student[]>(() => StudentService.list());
+  const [nameInput, setNameInput] = useState("");
   const groups = ["all", ...Array.from(new Set(allStudents.map((s) => s.group)))];
 
   const [groupFilter, setGroupFilter] = useState("all");
@@ -137,6 +141,52 @@ export const RandomPickerPage: React.FC = () => {
         </div>
 
         <div className="space-y-4">
+          <Card title="Liste des étudiants">
+            <div className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parts = nameInput.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+                  if (parts.length === 0) return;
+                  const added: Student[] = parts.map((fullName, i) => ({
+                    id: `stu-${Date.now()}-${i}`,
+                    matricule: `ETU-${allStudents.length + i + 1}`,
+                    fullName,
+                    group: "G1",
+                    email: "",
+                  }));
+                  const next = [...allStudents, ...added];
+                  StudentService.saveAll(next);
+                  setAllStudents(next);
+                  setNameInput("");
+                }}
+                className="flex gap-2"
+              >
+                <Input placeholder="Nom(s) séparés par virgule..." value={nameInput} onChange={(e) => setNameInput(e.target.value)} />
+                <Button type="submit" variant="primary">Ajouter</Button>
+              </form>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".xlsx,.xls,.csv,.txt"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const parsed = await parseStudentsFile(f);
+                  if (parsed.length > 0) {
+                    const next = [...allStudents, ...parsed];
+                    StudentService.saveAll(next);
+                    setAllStudents(next);
+                  }
+                }}
+              />
+              <Button variant="secondary" className="w-full" onClick={() => fileRef.current?.click()}>
+                <Upload className="w-4 h-4" /> Importer Excel / CSV
+              </Button>
+            </div>
+          </Card>
+
           <Card title="Paramètres du tirage">
             <div className="space-y-4">
               <Select

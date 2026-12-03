@@ -209,17 +209,50 @@ export const AiService = {
 
     // 2. Gemini (API gratuite Google AI Studio avec clé utilisateur dans localStorage)
     if (cfg.provider === "gemini" && cfg.apiKey.trim()) {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-          }),
+      const key = cfg.apiKey.trim();
+      const callGeminiModel = (model: string) =>
+        fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ parts: [{ text: userPrompt }] }],
+            }),
+          }
+        );
+
+      let res = await callGeminiModel("gemini-2.5-flash");
+      if (res.status === 404) {
+        // Découvrir automatiquement le premier modèle Flash compatible generateContent pour cette clé
+        const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+        if (listRes.ok) {
+          const listData = await listRes.json();
+          const candidates: any[] = listData.models ?? [];
+          const picked =
+            candidates.find(
+              (m) =>
+                Array.isArray(m.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes("generateContent") &&
+                String(m.name).includes("flash")
+            ) ??
+            candidates.find(
+              (m) =>
+                Array.isArray(m.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes("generateContent")
+            );
+          if (picked?.name) {
+            const modelId = String(picked.name).replace(/^models\//, "");
+            res = await callGeminiModel(modelId);
+          }
         }
-      );
-      if (!res.ok) throw new Error(`Erreur Gemini (${res.status})`);
+      }
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        const detail = errJson?.error?.message ? ` — ${errJson.error.message}` : "";
+        throw new Error(`Erreur Gemini (${res.status})${detail}`);
+      }
       const data = await res.json();
       return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "Réponse vide.";
     }

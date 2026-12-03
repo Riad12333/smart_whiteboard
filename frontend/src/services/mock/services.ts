@@ -11,120 +11,19 @@ import {
   TeacherNote,
 } from "./types";
 
-const SEED_COURSES: Course[] = [
-  {
-    id: "crs-cv-2026",
-    name: "Vision par Ordinateur Avancée",
-    subject: "Computer Vision — Master 2",
-    description: "Segmentation couleur, morphologie, homographie projective DLT et suivi de main temps réel.",
-    chapters: [
-      { id: "ch-1", title: "Espaces couleur & Segmentation YCrCb/HSV", durationMin: 90 },
-      { id: "ch-2", title: "Transformation projective & Calibration DLT", durationMin: 90 },
-      { id: "ch-3", title: "Filtrage temporel 1€ & Détection ML", durationMin: 60 },
-    ],
-    documentIds: ["doc-sample-diagram"],
-    updatedAt: "2026-12-01T10:30:00Z",
-  },
-  {
-    id: "crs-ml-2026",
-    name: "Apprentissage Automatique & Deep Learning",
-    subject: "Intelligence Artificielle",
-    description: "Réseaux convolutifs, architectures SSD légères et inférence ONNX embarquée.",
-    chapters: [
-      { id: "ch-ml-1", title: "CNN & Extraction de caractéristiques", durationMin: 90 },
-      { id: "ch-ml-2", title: "Détecteurs monocoup (SSD & MobileNet)", durationMin: 90 },
-    ],
-    documentIds: [],
-    updatedAt: "2026-11-28T14:15:00Z",
-  },
-];
+const SEED_COURSES: Course[] = [];
 
-const SEED_DOCS: LibraryDocument[] = [
-  {
-    id: "doc-sample-diagram",
-    name: "Architecture_Pipeline_Vision.png",
-    type: "image",
-    folder: "Vision par Ordinateur",
-    sizeBytes: 245760,
-    favorite: true,
-    courseId: "crs-cv-2026",
-    createdAt: "2026-11-25T09:00:00Z",
-    lastOpenedAt: "2026-12-01T10:00:00Z",
-    sampleUrl: "../assets/lesson_diagram.png",
-  },
-  {
-    id: "doc-sample-pdf",
-    name: "Support_Cours_Homographie_DLT.pdf",
-    type: "pdf",
-    folder: "Vision par Ordinateur/Cours",
-    sizeBytes: 1296624,
-    favorite: true,
-    courseId: "crs-cv-2026",
-    createdAt: "2026-11-20T08:30:00Z",
-    lastOpenedAt: "2026-11-30T16:00:00Z",
-  },
-];
+const SEED_DOCS: LibraryDocument[] = [];
 
-const SEED_LESSONS: LessonPlan[] = [
-  {
-    id: "les-1",
-    courseId: "crs-cv-2026",
-    title: "Séance 5 : Calibration DLT & Homographie 8x8",
-    date: "2026-12-09",
-    objectives: "Comprendre l'estimation de H à partir de 4 couples de points et mesurer l'erreur de reprojection.",
-    documentIds: ["doc-sample-diagram", "doc-sample-pdf"],
-    notes: "Prévoir la démonstration en direct avec la télécommande à 2 boutons.",
-    steps: [
-      { id: "st-1", title: "Rappel géométrie projective (15 min)", minutes: 15, done: true },
-      { id: "st-2", title: "Dérivation du système Ah = b (25 min)", minutes: 25, done: true },
-      { id: "st-3", title: "Démonstration interactive au tableau (30 min)", minutes: 30, done: false },
-    ],
-  },
-];
+const SEED_LESSONS: LessonPlan[] = [];
 
-const SEED_STUDENTS: Student[] = [
-  { id: "stu-1", matricule: "202131001", fullName: "Amina Benali", group: "G1", email: "a.benali@usthb.dz" },
-  { id: "stu-2", matricule: "202131002", fullName: "Yacine Khelifi", group: "G1", email: "y.khelifi@usthb.dz" },
-  { id: "stu-3", matricule: "202131003", fullName: "Sara Mansouri", group: "G1", email: "s.mansouri@usthb.dz" },
-  { id: "stu-4", matricule: "202131004", fullName: "Karim Boudiaf", group: "G2", email: "k.boudiaf@usthb.dz" },
-  { id: "stu-5", matricule: "202131005", fullName: "Lina Cherif", group: "G2", email: "l.cherif@usthb.dz" },
-  { id: "stu-6", matricule: "202131006", fullName: "Mehdi Toumi", group: "G2", email: "m.toumi@usthb.dz" },
-];
+const SEED_STUDENTS: Student[] = [];
 
-const SEED_NOTES: TeacherNote[] = [
-  {
-    id: "note-1",
-    title: "Points clés pour la soutenance du 9 décembre",
-    courseId: "crs-cv-2026",
-    content: "1. Montrer que le moteur Python/JS vision n'a pas été modifié.\n2. Démontrer le mode Projection avec la main et les deux boutons.",
-    updatedAt: "2026-12-01T18:00:00Z",
-  },
-];
+const SEED_NOTES: TeacherNote[] = [];
 
-const SEED_RECORDINGS: RecordingItem[] = [
-  {
-    id: "rec-demo-1",
-    title: "Séance Test — Homographie DLT",
-    courseName: "Vision par Ordinateur Avancée",
-    durationSec: 185,
-    createdAt: "2026-11-29T11:20:00Z",
-    markers: [
-      { timeSec: 12, label: "Page 1 : Introduction" },
-      { timeSec: 95, label: "Page 2 : Système 8x8" },
-    ],
-    isSimulated: true,
-  },
-];
+const SEED_RECORDINGS: RecordingItem[] = [];
 
-const SEED_ANNOUNCEMENTS: Announcement[] = [
-  {
-    id: "ann-1",
-    title: "Démonstration officielle SMART CLASSROOM",
-    category: "examen",
-    body: "La démonstration officielle aura lieu le mercredi 9 décembre 2026 en salle de TP Vision.",
-    createdAt: "2026-12-01T09:00:00Z",
-  },
-];
+const SEED_ANNOUNCEMENTS: Announcement[] = [];
 
 export const CourseService = {
   list(): Course[] {

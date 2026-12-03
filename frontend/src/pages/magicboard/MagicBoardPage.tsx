@@ -175,9 +175,7 @@ export const MagicBoardPage: React.FC = () => {
   const [renamePageVal, setRenamePageVal] = useState("");
   const [deletePageConfirm, setDeletePageConfirm] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
-  const [aiReply, setAiReply] = useState<string | null>(
-    "L'homographie est une transformation projective 3×3 permettant de relier deux plans (caméra ↔ tableau) en conservant les alignements."
-  );
+  const [aiReply, setAiReply] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -209,7 +207,7 @@ export const MagicBoardPage: React.FC = () => {
   const activeDoc = docs.find((d) => d.id === activeDocId) ?? null;
 
   useEffect(() => {
-    idbGetKV<StudioPage[]>("magic_board_pages_v1").then((saved) => {
+    idbGetKV<StudioPage[]>("magic_board_pages_clean_v1").then((saved) => {
       if (saved && saved.length > 0) setPages(saved);
     });
   }, []);
@@ -217,7 +215,7 @@ export const MagicBoardPage: React.FC = () => {
   useEffect(() => {
     setSaveState("saving");
     const timer = setTimeout(() => {
-      idbSetKV("magic_board_pages_v1", pages).then(() => setSaveState("saved"));
+      idbSetKV("magic_board_pages_clean_v1", pages).then(() => setSaveState("saved"));
     }, 500);
     return () => clearTimeout(timer);
   }, [pages]);

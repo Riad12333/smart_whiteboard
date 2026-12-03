@@ -1,17 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
+  BookOpen,
   Camera,
   Copy,
   Dices,
   FileText,
   Folder,
   FolderOpen,
+  HelpCircle,
   Image as ImageIcon,
+  Lightbulb,
   Pause,
   Play,
+  Plus,
   QrCode,
   RefreshCw,
+  Send,
+  Sigma,
   Sparkles,
   Square,
   Timer as TimerIcon,
@@ -580,22 +586,33 @@ export const CameraStatusFloatingPanel: React.FC<{
   );
 };
 
-/* ==================== 6. Assistant IA Flottant ==================== */
+/* ==================== 6. Assistant IA Flottant (Premium Copilot) ==================== */
 export const AiFloatingPanel: React.FC<{
   contextTitle: string;
   onInsertToBoard: (text: string) => void;
   onClose: () => void;
 }> = ({ contextTitle, onInsertToBoard, onClose }) => {
   const [prompt, setPrompt] = useState("");
-  const [reply, setReply] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Array<{ id: string; role: "user" | "assistant"; text: string }>>([]);
   const [loading, setLoading] = useState(false);
 
-  const runAction = async (action: string) => {
+  const runAction = async (action: string, customText?: string) => {
+    const query = (customText ?? prompt).trim() || action;
+    const userId = `u-${Date.now()}`;
+    setMessages((prev) => [...prev, { id: userId, role: "user", text: customText ? query : `${action} — ${query}` }]);
+    if (!customText) setPrompt("");
     setLoading(true);
-    const res = await AiService.generate(action, prompt || contextTitle);
-    setReply(res);
+    const res = await AiService.generate(action, query, contextTitle);
+    setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: "assistant", text: res }]);
     setLoading(false);
   };
+
+  const quickActions = [
+    { id: "Explain", label: "Expliquer", icon: <Lightbulb className="w-4 h-4 text-amber-500" /> },
+    { id: "Summarize", label: "Résumer", icon: <BookOpen className="w-4 h-4 text-sky-500" /> },
+    { id: "Generate Quiz", label: "Quiz", icon: <HelpCircle className="w-4 h-4 text-emerald-600" /> },
+    { id: "Explain Equation", label: "Équation", icon: <Sigma className="w-4 h-4 text-indigo-500" /> },
+  ];
 
   return (
     <FloatingWindow
@@ -603,30 +620,123 @@ export const AiFloatingPanel: React.FC<{
       icon={<Sparkles className="w-4 h-4" />}
       isSimulation
       onClose={onClose}
-      className="w-80 max-h-[75vh]"
+      className="w-[380px] max-h-[80vh]"
     >
-      <div className="space-y-3">
-        <Input
-          placeholder="Posez votre question..."
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-        />
-        <div className="grid grid-cols-2 gap-1.5 sc-action-group">
-          {["Explain", "Summarize", "Generate Quiz", "Explain Equation"].map((act) => (
-            <Button key={act} size="sm" variant="secondary" onClick={() => runAction(act)}>
-              {act}
-            </Button>
+      <div className="flex flex-col gap-3">
+        {/* Context & New Chat Header */}
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#0F1F38] text-white text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="truncate font-medium">Contexte : {contextTitle}</span>
+          </div>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              data-hand-target=""
+              onClick={() => setMessages([])}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" /> Nouveau
+            </button>
+          )}
+        </div>
+
+        {/* Chat Thread */}
+        <div className="min-h-[160px] max-h-[260px] overflow-y-auto space-y-2.5 pr-1">
+          {messages.length === 0 && !loading && (
+            <div className="p-4 rounded-xl border border-dashed border-[var(--sc-border)] bg-[var(--sc-bg)]/60 text-center space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-[var(--sc-accent-light)] text-[var(--sc-accent)] flex items-center justify-center mx-auto">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-semibold text-[var(--sc-text)]">Copilote Pédagogique</div>
+              <p className="text-xs text-[var(--sc-text-secondary)]">
+                Posez une question ou choisissez une action rapide ci-dessous pour générer du contenu à insérer sur le tableau.
+              </p>
+            </div>
+          )}
+
+          {messages.map((m) => (
+            <div
+              key={m.id}
+              className={`rounded-2xl p-3 text-xs leading-relaxed ${
+                m.role === "user"
+                  ? "ml-8 bg-[#0F1F38] text-white rounded-br-sm shadow-sm"
+                  : "mr-2 bg-[var(--sc-bg)] border border-[var(--sc-border)] text-[var(--sc-text)] rounded-bl-sm shadow-sm"
+              }`}
+            >
+              <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.role === "assistant" && (
+                <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2 border-t border-[var(--sc-border)]">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="!text-[11px] !min-h-[32px] !px-2.5"
+                    onClick={() => navigator.clipboard?.writeText(m.text)}
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copier
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="!text-[11px] !min-h-[32px] !px-2.5 flex-1"
+                    onClick={() => onInsertToBoard(m.text)}
+                    actionId="ai:insert"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Insérer sur le tableau
+                  </Button>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {loading && (
+            <div className="mr-8 p-3 rounded-2xl bg-[var(--sc-bg)] border border-[var(--sc-border)] flex items-center gap-2 text-xs text-[var(--sc-text-meta)]">
+              <span className="w-2 h-2 rounded-full bg-[var(--sc-accent)] animate-bounce" />
+              <span className="w-2 h-2 rounded-full bg-[var(--sc-accent)] animate-bounce [animation-delay:120ms]" />
+              <span className="w-2 h-2 rounded-full bg-[var(--sc-accent)] animate-bounce [animation-delay:240ms]" />
+              <span>Rédaction en cours...</span>
+            </div>
+          )}
+        </div>
+
+        {/* 4 Tactile Quick-Action Tiles */}
+        <div className="grid grid-cols-4 gap-1.5">
+          {quickActions.map((qa) => (
+            <button
+              key={qa.id}
+              type="button"
+              data-hand-target=""
+              data-action={`ai:${qa.id}`}
+              onClick={() => runAction(qa.id, prompt || contextTitle)}
+              className="sc-transition flex flex-col items-center justify-center gap-1 p-2 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] hover:bg-[var(--sc-accent-light)] hover:border-[var(--sc-accent)] cursor-pointer shadow-sm"
+            >
+              {qa.icon}
+              <span className="text-[11px] font-semibold text-[var(--sc-text)]">{qa.label}</span>
+            </button>
           ))}
         </div>
-        {loading && <p className="text-xs text-[var(--sc-text-meta)]">Génération en cours...</p>}
-        {reply && (
-          <div className="p-3 rounded-xl bg-[var(--sc-bg)] border border-[var(--sc-border)] text-xs whitespace-pre-wrap space-y-2">
-            <div>{reply}</div>
-            <Button size="sm" variant="primary" className="w-full" onClick={() => onInsertToBoard(reply)} actionId="ai:insert">
-              Insérer sur le tableau
-            </Button>
-          </div>
-        )}
+
+        {/* Bottom Prompt Composer */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (prompt.trim()) runAction("Explain", prompt);
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <Input
+            placeholder="Posez votre question..."
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          <Button type="submit" variant="primary" disabled={loading || !prompt.trim()} aria-label="Envoyer">
+            <Send className="w-4 h-4" />
+          </Button>
+        </form>
+
+        <p className="text-[10px] text-center text-[var(--sc-text-meta)]">
+          Mode Simulation — vérifiez toujours le contenu avant projection.
+        </p>
       </div>
     </FloatingWindow>
   );

@@ -14,11 +14,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 interface PdfViewerPanelProps {
   doc: LibraryDocument | null;
   onExtractImageToCanvas: (dataUrl: string) => void;
+  onPageTextExtracted?: (text: string) => void;
 }
 
 type FitMode = "page" | "width" | "manual";
 
-export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractImageToCanvas }) => {
+export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractImageToCanvas, onPageTextExtracted }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -133,6 +134,21 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ doc, onExtractIm
 
       renderTask = page.render({ canvasContext: ctx, viewport });
       await renderTask.promise.catch(() => {});
+
+      if (!cancelled && onPageTextExtracted) {
+        try {
+          const tc = await page.getTextContent();
+          const txt = tc.items
+            .map((it: any) => ("str" in it ? it.str : ""))
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 3000);
+          onPageTextExtracted(txt);
+        } catch {
+          // ignore
+        }
+      }
     };
 
     renderPage();

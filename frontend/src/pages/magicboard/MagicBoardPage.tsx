@@ -179,6 +179,7 @@ export const MagicBoardPage: React.FC = () => {
   const [splitView, setSplitView] = useState(Boolean(searchParams.get("doc")));
   const [splitRatio, setSplitRatio] = useState<30 | 50 | 70>(45 as any);
   const [activeDocId, setActiveDocId] = useState<string | null>(searchParams.get("doc") || docs[0]?.id || null);
+  const [pdfPageText, setPdfPageText] = useState("");
 
   // Spotlight
   const [spotlightOn, setSpotlightOn] = useState(false);
@@ -806,138 +807,139 @@ export const MagicBoardPage: React.FC = () => {
 
         {/* Central Elevated Whiteboard Card */}
         <div className="flex-1 min-w-0 h-full bg-white dark:bg-[#0F172A] rounded-2xl border border-[var(--sc-border)] shadow-[var(--sc-shadow-md)] relative flex overflow-hidden">
-          {/* LEFT FLOATING 3D GLASS TOOLBAR */}
+          {/* LEFT FLOATING 3D GLASS TOOLBAR (2-colonnes compact pour s'adapter à tous les écrans sans coupure) */}
           {!presentationMode && (
-            <aside className="absolute left-3 top-1/2 -translate-y-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl p-2 flex flex-col gap-1.5 border border-white/15 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)]">
-              {(
-                [
-                  { id: "select", label: "Sélection", icon: <MousePointer className="w-4 h-4" /> },
-                  { id: "pan", label: "Déplacer", icon: <Hand className="w-4 h-4" /> },
-                  { id: "pen", label: "Stylo", icon: <Pen className="w-4 h-4" /> },
-                  { id: "highlighter", label: "Surligneur", icon: <Highlighter className="w-4 h-4" /> },
-                  { id: "eraser", label: "Gomme", icon: <Eraser className="w-4 h-4" /> },
-                  { id: "rect", label: "Formes", icon: <Shapes className="w-4 h-4" />, isShapes: true },
-                  { id: "text", label: "Texte", icon: <Type className="w-4 h-4" /> },
-                  { id: "sticky", label: "Post-it", icon: <StickyNote className="w-4 h-4" /> },
-                ] as Array<{ id: StudioTool; label: string; icon: React.ReactNode; isShapes?: boolean }>
-              ).map((item) => {
-                const isShapeActive = item.isShapes && (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "arrow");
-                const active = item.isShapes ? isShapeActive : tool === item.id;
-                return (
-                  <div key={item.id} className="relative">
-                    <button
-                      type="button"
-                      data-hand-target=""
-                      data-action={`tool:${item.id}`}
-                      aria-label={item.label}
-                      title={item.label}
-                      onClick={() => {
-                        if (item.isShapes) {
-                          setShapeMenuOpen((v) => !v);
-                        } else {
-                          setShapeMenuOpen(false);
-                          setTool(item.id);
-                        }
-                      }}
-                      className={`sc-transition flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-medium cursor-pointer min-w-[54px] min-h-[46px] ${
-                        active ? "bg-[#059669] text-white shadow" : "text-slate-300 hover:bg-white/10"
-                      }`}
-                    >
-                      {item.icon}
-                      <span className="mt-0.5">{item.label}</span>
-                    </button>
-
-                    {/* 3D RADIAL DEMI-CERCLE POUR LES FORMES */}
-                    {item.isShapes && shapeMenuOpen && (
-                      <div
-                        className="absolute left-full top-1/2 -translate-y-1/2 ml-2 z-50 pointer-events-none"
-                        style={{ width: 150, height: 220 }}
+            <aside className="absolute left-3 top-1/2 -translate-y-1/2 z-30 w-[124px] bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl p-2 flex flex-col gap-2 border border-white/15 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)]">
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { id: "select", label: "Sélection", icon: <MousePointer className="w-4 h-4" /> },
+                    { id: "pan", label: "Déplacer", icon: <Hand className="w-4 h-4" /> },
+                    { id: "pen", label: "Stylo", icon: <Pen className="w-4 h-4" /> },
+                    { id: "highlighter", label: "Surlign.", icon: <Highlighter className="w-4 h-4" /> },
+                    { id: "eraser", label: "Gomme", icon: <Eraser className="w-4 h-4" /> },
+                    { id: "rect", label: "Formes", icon: <Shapes className="w-4 h-4" />, isShapes: true },
+                    { id: "text", label: "Texte", icon: <Type className="w-4 h-4" /> },
+                    { id: "sticky", label: "Post-it", icon: <StickyNote className="w-4 h-4" /> },
+                  ] as Array<{ id: StudioTool; label: string; icon: React.ReactNode; isShapes?: boolean }>
+                ).map((item) => {
+                  const isShapeActive = item.isShapes && (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "arrow");
+                  const active = item.isShapes ? isShapeActive : tool === item.id;
+                  return (
+                    <div key={item.id} className="relative">
+                      <button
+                        type="button"
+                        data-hand-target=""
+                        data-action={`tool:${item.id}`}
+                        aria-label={item.label}
+                        title={item.label}
+                        onClick={() => {
+                          if (item.isShapes) {
+                            setShapeMenuOpen((v) => !v);
+                          } else {
+                            setShapeMenuOpen(false);
+                            setTool(item.id);
+                          }
+                        }}
+                        className={`sc-transition w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] font-medium cursor-pointer min-h-[42px] ${
+                          active ? "bg-[#059669] text-white shadow" : "text-slate-300 hover:bg-white/10"
+                        }`}
                       >
-                        {/* Fond demi-cercle 3D */}
+                        {item.icon}
+                        <span className="mt-0.5 leading-none">{item.label}</span>
+                      </button>
+
+                      {/* 3D RADIAL DEMI-CERCLE POUR LES FORMES */}
+                      {item.isShapes && shapeMenuOpen && (
                         <div
-                          className="absolute left-0 top-1/2 -translate-y-1/2 w-[124px] h-[216px] rounded-r-full bg-gradient-to-br from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl border border-l-0 border-white/20 shadow-[12px_0_30px_rgba(9,21,39,0.55),inset_0_1px_0_rgba(255,255,255,0.2)] pointer-events-auto"
-                        />
-                        {(
-                          [
-                            { id: "rect" as StudioTool, label: "Carré", icon: <Square className="w-4 h-4" />, angle: -56 },
-                            { id: "circle" as StudioTool, label: "Cercle", icon: <CircleIcon className="w-4 h-4" />, angle: -19 },
-                            { id: "triangle" as StudioTool, label: "Triangle", icon: <Triangle className="w-4 h-4" />, angle: 19 },
-                            { id: "arrow" as StudioTool, label: "Flèche", icon: <ArrowRight className="w-4 h-4" />, angle: 56 },
-                          ] as const
-                        ).map((sh) => {
-                          const rad = (sh.angle * Math.PI) / 180;
-                          const radius = 84;
-                          const x = Math.round(Math.cos(rad) * radius) - 18;
-                          const y = Math.round(Math.sin(rad) * radius);
-                          const isSelected = tool === sh.id;
-                          return (
-                            <button
-                              key={sh.id}
-                              type="button"
-                              data-hand-target=""
-                              data-action={`shape:${sh.id}`}
-                              aria-label={sh.label}
-                              title={sh.label}
-                              onClick={() => {
-                                setTool(sh.id);
-                                setShapeMenuOpen(false);
-                                showToast(`Forme : ${sh.label}`);
-                              }}
-                              style={{
-                                transform: `translate(${x}px, calc(-50% + ${y}px))`,
-                              }}
-                              className={`sc-transition pointer-events-auto absolute left-2 top-1/2 w-12 h-12 rounded-2xl flex flex-col items-center justify-center text-[10px] font-semibold border-t border-white/35 cursor-pointer select-none active:translate-y-[2px] ${
-                                isSelected
-                                  ? "bg-gradient-to-b from-emerald-400 to-emerald-700 text-white shadow-[0_5px_0_#064E3B,0_10px_20px_rgba(5,150,105,0.5)] scale-110"
-                                  : "bg-gradient-to-b from-[#234372] to-[#0E203B] text-white shadow-[0_5px_0_#050C17,0_8px_16px_rgba(0,0,0,0.45)] hover:from-[#2D548D] hover:scale-105"
-                              }`}
-                            >
-                              {sh.icon}
-                              <span className="mt-0.5 leading-none">{sh.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                          className="absolute left-full top-1/2 -translate-y-1/2 ml-2 z-50 pointer-events-none"
+                          style={{ width: 150, height: 220 }}
+                        >
+                          <div
+                            className="absolute left-0 top-1/2 -translate-y-1/2 w-[124px] h-[216px] rounded-r-full bg-gradient-to-br from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl border border-l-0 border-white/20 shadow-[12px_0_30px_rgba(9,21,39,0.55),inset_0_1px_0_rgba(255,255,255,0.2)] pointer-events-auto"
+                          />
+                          {(
+                            [
+                              { id: "rect" as StudioTool, label: "Carré", icon: <Square className="w-4 h-4" />, angle: -56 },
+                              { id: "circle" as StudioTool, label: "Cercle", icon: <CircleIcon className="w-4 h-4" />, angle: -19 },
+                              { id: "triangle" as StudioTool, label: "Triangle", icon: <Triangle className="w-4 h-4" />, angle: 19 },
+                              { id: "arrow" as StudioTool, label: "Flèche", icon: <ArrowRight className="w-4 h-4" />, angle: 56 },
+                            ] as const
+                          ).map((sh) => {
+                            const rad = (sh.angle * Math.PI) / 180;
+                            const radius = 84;
+                            const x = Math.round(Math.cos(rad) * radius) - 18;
+                            const y = Math.round(Math.sin(rad) * radius);
+                            const isSelected = tool === sh.id;
+                            return (
+                              <button
+                                key={sh.id}
+                                type="button"
+                                data-hand-target=""
+                                data-action={`shape:${sh.id}`}
+                                aria-label={sh.label}
+                                title={sh.label}
+                                onClick={() => {
+                                  setTool(sh.id);
+                                  setShapeMenuOpen(false);
+                                  showToast(`Forme : ${sh.label}`);
+                                }}
+                                style={{
+                                  transform: `translate(${x}px, calc(-50% + ${y}px))`,
+                                }}
+                                className={`sc-transition pointer-events-auto absolute left-2 top-1/2 w-12 h-12 rounded-2xl flex flex-col items-center justify-center text-[10px] font-semibold border-t border-white/35 cursor-pointer select-none active:translate-y-[2px] ${
+                                  isSelected
+                                    ? "bg-gradient-to-b from-emerald-400 to-emerald-700 text-white shadow-[0_5px_0_#064E3B,0_10px_20px_rgba(5,150,105,0.5)] scale-110"
+                                    : "bg-gradient-to-b from-[#234372] to-[#0E203B] text-white shadow-[0_5px_0_#050C17,0_8px_16px_rgba(0,0,0,0.45)] hover:from-[#2D548D] hover:scale-105"
+                                }`}
+                              >
+                                {sh.icon}
+                                <span className="mt-0.5 leading-none">{sh.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
-              <input
-                ref={fileImgInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) insertImageToCanvas(URL.createObjectURL(f));
-                }}
-              />
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="tool:image"
-                onClick={() => fileImgInputRef.current?.click()}
-                className="flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer min-w-[54px] min-h-[44px]"
-              >
-                <ImageIcon className="w-4 h-4" />
-                <span className="mt-0.5">Image</span>
-              </button>
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="tool:pdf"
-                onClick={() => setSplitView(!splitView)}
-                className={`flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] cursor-pointer min-w-[54px] min-h-[44px] ${
-                  splitView ? "bg-[#059669] text-white" : "text-slate-300 hover:bg-white/10"
-                }`}
-              >
-                <FileText className="w-4 h-4" />
-                <span className="mt-0.5">PDF</span>
-              </button>
+                <input
+                  ref={fileImgInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) insertImageToCanvas(URL.createObjectURL(f));
+                  }}
+                />
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="tool:image"
+                  onClick={() => fileImgInputRef.current?.click()}
+                  className="w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] text-slate-300 hover:bg-white/10 cursor-pointer min-h-[42px]"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  <span className="mt-0.5 leading-none">Image</span>
+                </button>
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="tool:pdf"
+                  onClick={() => setSplitView(!splitView)}
+                  className={`w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] cursor-pointer min-h-[42px] ${
+                    splitView ? "bg-[#059669] text-white" : "text-slate-300 hover:bg-white/10"
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span className="mt-0.5 leading-none">PDF</span>
+                </button>
+              </div>
 
-              {/* 3D Glossy Jewel Colors */}
-              <div className="border-t border-white/15 pt-2 mt-1 grid grid-cols-2 gap-2 justify-items-center">
+              {/* 3D Glossy Jewel Colors (3x2) */}
+              <div className="border-t border-white/15 pt-2 grid grid-cols-3 gap-2 justify-items-center">
                 {PEN_COLORS.map((c) => {
                   const active = penColor === c.hex;
                   return (
@@ -972,7 +974,7 @@ export const MagicBoardPage: React.FC = () => {
 
           {/* Split View PDF Reader */}
           {splitView && !presentationMode && (
-            <div style={{ width: `${splitRatio}%` }} className="h-full shrink-0 min-w-0 flex flex-col pl-[92px] bg-[var(--sc-surface)] border-r border-[var(--sc-border)]">
+            <div style={{ width: `${splitRatio}%` }} className="h-full shrink-0 min-w-0 flex flex-col pl-[140px] bg-[var(--sc-surface)] border-r border-[var(--sc-border)]">
               <div className="bg-[var(--sc-bg)] px-2.5 py-1.5 border-b border-[var(--sc-border)] flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-medium text-[var(--sc-text-meta)]">Mode Double :</span>
@@ -987,7 +989,7 @@ export const MagicBoardPage: React.FC = () => {
                 </Button>
               </div>
               <div className="flex-1 min-h-0">
-                <PdfViewerPanel doc={activeDoc} onExtractImageToCanvas={insertImageToCanvas} />
+                <PdfViewerPanel doc={activeDoc} onExtractImageToCanvas={insertImageToCanvas} onPageTextExtracted={setPdfPageText} />
               </div>
             </div>
           )}
@@ -1348,7 +1350,7 @@ export const MagicBoardPage: React.FC = () => {
 
           {/* BOTTOM FLOATING 3D GLASS DOCK */}
           {!presentationMode && (
-            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl px-3.5 py-1.5 flex flex-wrap items-center justify-center gap-1.5 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/15 max-w-[calc(100vw-220px)]">
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl px-3 py-1.5 flex flex-nowrap items-center gap-1 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/15 max-w-[calc(100%-24px)] overflow-x-auto">
               <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))} aria-label="Zoom -">
                 <ZoomOut className="w-4 h-4" />
               </Button>
@@ -1425,7 +1427,15 @@ export const MagicBoardPage: React.FC = () => {
             <div className="pointer-events-auto flex flex-col gap-3 items-end">
               {openAi && (
                 <AiFloatingPanel
-                  contextTitle={currentPage.title}
+                  contextTitle={activeDoc ? activeDoc.name : currentPage.title}
+                  boardContext={[
+                    pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
+                    ...currentPage.objects
+                      .filter((o): o is Extract<CanvasObject, { kind: "text" | "sticky" }> => o.kind === "text" || o.kind === "sticky")
+                      .map((o) => o.text),
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
                   onClose={() => setOpenAi(false)}
                   onInsertToBoard={(text) => {
                     commitObjects([

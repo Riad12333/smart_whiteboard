@@ -1076,9 +1076,10 @@ export const CameraStatusFloatingPanel: React.FC<{
 /* ==================== 6. Assistant IA Flottant (API Gratuite Live) ==================== */
 export const AiFloatingPanel: React.FC<{
   contextTitle: string;
+  boardContext?: string;
   onInsertToBoard: (text: string) => void;
   onClose: () => void;
-}> = ({ contextTitle, onInsertToBoard, onClose }) => {
+}> = ({ contextTitle, boardContext = "", onInsertToBoard, onClose }) => {
   const [prompt, setPrompt] = useState("");
   const [messages, setMessages] = useState<Array<{ id: string; role: "user" | "assistant"; text: string; isError?: boolean }>>([]);
   const [loading, setLoading] = useState(false);
@@ -1093,13 +1094,26 @@ export const AiFloatingPanel: React.FC<{
   };
 
   const runAction = async (action: string, customText?: string) => {
-    const query = (customText ?? prompt).trim() || action;
+    const cleanPrompt = (customText ?? prompt).trim();
+    if (!cleanPrompt && !boardContext.trim()) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: "assistant",
+          isError: true,
+          text: "Écrivez un sujet ou une question ci-dessous (ou ouvrez un PDF en Mode Double) pour que l'IA puisse vous répondre.",
+        },
+      ]);
+      return;
+    }
+    const query = cleanPrompt || `${action} le contenu affiché`;
     const userId = `u-${Date.now()}`;
-    setMessages((prev) => [...prev, { id: userId, role: "user", text: customText ? query : `${action} — ${query}` }]);
+    setMessages((prev) => [...prev, { id: userId, role: "user", text: cleanPrompt ? query : `${action} — ${contextTitle}` }]);
     if (!customText) setPrompt("");
     setLoading(true);
     try {
-      const res = await AiService.generate(action, query, contextTitle);
+      const res = await AiService.generate(action, query, contextTitle, boardContext);
       setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: "assistant", text: res }]);
     } catch (err: any) {
       setMessages((prev) => [
@@ -1269,7 +1283,7 @@ export const AiFloatingPanel: React.FC<{
               type="button"
               data-hand-target=""
               data-action={`ai:${qa.id}`}
-              onClick={() => runAction(qa.id, prompt || contextTitle)}
+              onClick={() => runAction(qa.id, prompt)}
               className="sc-transition flex flex-col items-center justify-center gap-1 p-2 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] hover:bg-[var(--sc-accent-light)] hover:border-[var(--sc-accent)] cursor-pointer shadow-sm"
             >
               {qa.icon}

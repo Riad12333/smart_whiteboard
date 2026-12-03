@@ -171,17 +171,18 @@ export const AiService = {
   saveConfig(cfg: AiConfig): void {
     lsWrite("sc_ai_config", cfg);
   },
-  async generate(action: string, prompt: string, docName?: string): Promise<string> {
+  async generate(action: string, prompt: string, docName?: string, boardContext?: string): Promise<string> {
     const cfg = this.getConfig();
     const systemPrompt =
       "Tu es l'assistant pédagogique de Smart Classroom (tableau blanc universitaire). Réponds de façon claire, structurée, concise et directement projetable sur un tableau, en français sauf si on te demande une traduction.";
     const userPrompt = [
       `Action demandée : ${action}`,
-      docName ? `Contexte du cours / page : ${docName}` : "",
-      `Requête : ${prompt || docName || action}`,
+      docName ? `Document / Page : ${docName}` : "",
+      boardContext ? `Contenu extrait du tableau / PDF :\n${boardContext}` : "",
+      `Question / Sujet : ${prompt || action}`,
     ]
       .filter(Boolean)
-      .join("\n");
+      .join("\n\n");
 
     // 1. Groq (API gratuite avec clé utilisateur dans localStorage)
     if (cfg.provider === "groq" && cfg.apiKey.trim()) {

@@ -59,6 +59,7 @@ import { SpotlightOverlay } from "@/components/whiteboard/SpotlightOverlay";
 import { CanvasObject, StudioPage, StudioTool } from "@/components/whiteboard/studioTypes";
 import { RICH_DEFAULT_PAGES } from "@/components/magicboard/RichDefaultLesson";
 import {
+  AiFloatingPanel,
   AttendanceFloatingPanel,
   CameraStatusFloatingPanel,
   LibraryFloatingPanel,
@@ -141,13 +142,12 @@ export const MagicBoardPage: React.FC = () => {
   const [stagePos, setStagePos] = useState({ x: 0, y: 0 });
   const [isDrawing, setIsDrawing] = useState(false);
 
-  // Panels & Floating Modules Visibility
-  const [rightOpen, setRightOpen] = useState(true);
-  const [rightTab, setRightTab] = useState("pages");
+  // Floating Modules Visibility
   const [presentationMode, setPresentationMode] = useState(false);
   const [overviewMode, setOverviewMode] = useState(false);
 
   const [openLibrary, setOpenLibrary] = useState(false);
+  const [openAi, setOpenAi] = useState(false);
   const [openAttendance, setOpenAttendance] = useState(false);
   const [openPicker, setOpenPicker] = useState(false);
   const [openRecTimer, setOpenRecTimer] = useState<"rec" | "timer" | null>(null);
@@ -193,14 +193,11 @@ export const MagicBoardPage: React.FC = () => {
     const next = !overviewMode;
     setOverviewMode(next);
     setOpenLibrary(next);
+    setOpenAi(next);
     setOpenAttendance(next);
     setOpenPicker(next);
     setOpenRecTimer(next ? "rec" : null);
     setOpenCameraPanel(next);
-    if (next) {
-      setRightOpen(true);
-      setRightTab("ai");
-    }
   };
 
   const currentPage = pages[pageIdx] ?? pages[0];
@@ -242,7 +239,7 @@ export const MagicBoardPage: React.FC = () => {
       ro.disconnect();
       window.removeEventListener("resize", updateSize);
     };
-  }, [rightOpen, splitView, splitRatio, presentationMode, overviewMode]);
+  }, [splitView, splitRatio, presentationMode, overviewMode]);
 
   const commitObjects = useCallback(
     (nextObjects: CanvasObject[], pushHistory = true) => {
@@ -859,13 +856,72 @@ export const MagicBoardPage: React.FC = () => {
               </Layer>
             </Stage>
 
-            {/* Right Contextual Panel Toggle when closed */}
-            {!presentationMode && !rightOpen && (
-              <div className="absolute top-3 right-3 z-20">
-                <Button size="sm" variant="secondary" onClick={() => setRightOpen(true)} actionId="right:open">
-                  <PanelRightOpen className="w-4 h-4" /> Pages / IA
-                </Button>
-              </div>
+            {/* RIGHT 3D FLOATING DOCK (Assistant IA, Présences QR, Tirage au sort, Enregistrement) */}
+            {!presentationMode && (
+              <aside
+                aria-label="Outils pédagogiques flottants"
+                className="absolute right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-3 sc-action-group"
+              >
+                {(
+                  [
+                    {
+                      id: "ai",
+                      label: "Assistant IA",
+                      icon: <Sparkles className="w-5 h-5" />,
+                      active: openAi,
+                      accent: "from-emerald-500 to-teal-700 shadow-[0_5px_0_#064e3b,0_12px_20px_rgba(4,120,87,0.35)]",
+                      onClick: () => setOpenAi(!openAi),
+                      actionId: "right3d:ai",
+                    },
+                    {
+                      id: "qr",
+                      label: "Présences",
+                      icon: <QrCode className="w-5 h-5" />,
+                      active: openAttendance,
+                      accent: "from-sky-500 to-blue-700 shadow-[0_5px_0_#1e3a8a,0_12px_20px_rgba(25,113,194,0.35)]",
+                      onClick: () => setOpenAttendance(!openAttendance),
+                      actionId: "right3d:qr",
+                    },
+                    {
+                      id: "picker",
+                      label: "Tirage",
+                      icon: <Dices className="w-5 h-5" />,
+                      active: openPicker,
+                      accent: "from-amber-500 to-orange-600 shadow-[0_5px_0_#9a3412,0_12px_20px_rgba(217,119,6,0.35)]",
+                      onClick: () => setOpenPicker(!openPicker),
+                      actionId: "right3d:picker",
+                    },
+                    {
+                      id: "rec",
+                      label: isRecording ? "REC" : "Enregistrer",
+                      icon: <Video className="w-5 h-5" />,
+                      active: isRecording || Boolean(openRecTimer),
+                      accent: isRecording
+                        ? "from-red-500 to-rose-700 shadow-[0_5px_0_#881337,0_12px_20px_rgba(220,38,38,0.4)] animate-pulse"
+                        : "from-rose-500 to-red-700 shadow-[0_5px_0_#881337,0_12px_20px_rgba(220,38,38,0.3)]",
+                      onClick: () => setOpenRecTimer(openRecTimer ? null : "rec"),
+                      actionId: "right3d:rec",
+                    },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    data-hand-target=""
+                    data-action={btn.actionId}
+                    aria-label={btn.label}
+                    onClick={btn.onClick}
+                    className={`sc-transition group relative flex flex-col items-center justify-center w-[76px] min-h-[68px] px-2 py-2.5 rounded-2xl border-t border-white/30 text-white cursor-pointer select-none active:translate-y-[3px] active:shadow-none ${
+                      btn.active
+                        ? `bg-gradient-to-b ${btn.accent} -translate-y-0.5`
+                        : "bg-gradient-to-b from-[#1A3154] to-[#0B192E] shadow-[0_5px_0_#050C17,0_10px_18px_rgba(11,31,58,0.28)] hover:-translate-y-0.5 hover:from-[#213D68]"
+                    }`}
+                  >
+                    <span className="mb-1 transition-transform duration-150 group-hover:scale-110">{btn.icon}</span>
+                    <span className="text-[11px] font-semibold tracking-tight leading-tight text-center">{btn.label}</span>
+                  </button>
+                ))}
+              </aside>
             )}
 
             {/* BOTTOM FLOATING DARK NAVY DOCK */}
@@ -880,6 +936,30 @@ export const MagicBoardPage: React.FC = () => {
                 </Button>
                 <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => { setStageScale(1); setStagePos({ x: 0, y: 0 }); }} aria-label="Réinitialiser la vue">
                   <RotateCcw className="w-4 h-4" />
+                </Button>
+
+                <span className="h-5 w-px bg-white/20 mx-1" />
+
+                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.max(0, i - 1))} disabled={pageIdx === 0} aria-label="Page précédente">
+                  <ChevronLeft className="w-4 h-4" />
+                </Button>
+                <span className="text-xs font-semibold px-1">
+                  {pageIdx + 1} / {pages.length}
+                </span>
+                <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))} disabled={pageIdx === pages.length - 1} aria-label="Page suivante">
+                  <ChevronRight className="w-4 h-4" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="!text-white hover:!bg-white/10"
+                  onClick={() => {
+                    setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
+                    setPageIdx(pages.length);
+                  }}
+                  aria-label="Nouvelle page"
+                >
+                  <Plus className="w-4 h-4" />
                 </Button>
 
                 <span className="h-5 w-px bg-white/20 mx-1" />
@@ -904,33 +984,6 @@ export const MagicBoardPage: React.FC = () => {
                 </Button>
                 <Button
                   size="sm"
-                  variant={openAttendance ? "primary" : "ghost"}
-                  className="!text-white"
-                  onClick={() => setOpenAttendance(!openAttendance)}
-                  actionId="dock:qr"
-                >
-                  <QrCode className="w-4 h-4" /> <span className="hidden lg:inline">Présences</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant={openPicker ? "primary" : "ghost"}
-                  className="!text-white"
-                  onClick={() => setOpenPicker(!openPicker)}
-                  actionId="dock:picker"
-                >
-                  <Dices className="w-4 h-4" /> <span className="hidden lg:inline">Tirage</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant={isRecording ? "danger" : openRecTimer ? "primary" : "ghost"}
-                  className="!text-white"
-                  onClick={() => setOpenRecTimer(openRecTimer ? null : "rec")}
-                  actionId="dock:rec"
-                >
-                  <Video className="w-4 h-4" /> <span className="hidden md:inline">{isRecording ? "REC" : "Enregistrer"}</span>
-                </Button>
-                <Button
-                  size="sm"
                   variant="primary"
                   onClick={() => {
                     setPresentationMode(true);
@@ -943,201 +996,34 @@ export const MagicBoardPage: React.FC = () => {
               </div>
             )}
           </div>
-
-          {/* RIGHT CONTEXTUAL PANEL (Pages | Documents | Assistant IA) */}
-          {!presentationMode && rightOpen && (
-            <aside className="w-80 shrink-0 bg-[var(--sc-surface)] border-l border-[var(--sc-border)] flex flex-col z-20">
-              <div className="p-2.5 border-b border-[var(--sc-border)] flex items-center justify-between gap-2">
-                <Tabs
-                  tabs={[
-                    { id: "pages", label: "Pages" },
-                    { id: "docs", label: "Docs" },
-                    { id: "ai", label: "IA" },
-                  ]}
-                  activeTab={rightTab}
-                  onChange={setRightTab}
-                />
-                <IconButton label="Masquer panneau" onClick={() => setRightOpen(false)} className="!p-1.5 !min-h-[34px] !min-w-[34px]">
-                  <PanelRightClose className="w-4 h-4" />
-                </IconButton>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {rightTab === "pages" && (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[var(--sc-text-meta)]">Pages ({pages.length})</span>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
-                          setPageIdx(pages.length);
-                        }}
-                        actionId="pages:add"
-                      >
-                        <Plus className="w-4 h-4" /> Nouvelle page
-                      </Button>
-                    </div>
-
-                    <div className="space-y-2">
-                      {pages.map((p, idx) => (
-                        <div
-                          key={p.id}
-                          className={`p-2.5 rounded-xl border sc-transition ${
-                            idx === pageIdx
-                              ? "border-[var(--sc-accent)] bg-[var(--sc-accent-light)]/50"
-                              : "border-[var(--sc-border)]"
-                          }`}
-                        >
-                          <Button variant="ghost" size="sm" className="w-full justify-start font-semibold" onClick={() => setPageIdx(idx)}>
-                            <span className="truncate">{p.title}</span>
-                          </Button>
-                          {idx === pageIdx && (
-                            <div className="flex flex-wrap gap-1 mt-2 pt-2 border-t border-[var(--sc-border)]">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                  const copy = {
-                                    id: `page-${Date.now()}`,
-                                    title: `${p.title} (copie)`,
-                                    objects: JSON.parse(JSON.stringify(p.objects)),
-                                  };
-                                  const next = [...pages];
-                                  next.splice(idx + 1, 0, copy);
-                                  setPages(next);
-                                  setPageIdx(idx + 1);
-                                }}
-                                aria-label="Dupliquer"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                  if (idx > 0) {
-                                    const next = [...pages];
-                                    [next[idx], next[idx - 1]] = [next[idx - 1], next[idx]];
-                                    setPages(next);
-                                    setPageIdx(idx - 1);
-                                  }
-                                }}
-                                aria-label="Monter"
-                              >
-                                <ArrowUp className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => {
-                                  if (idx < pages.length - 1) {
-                                    const next = [...pages];
-                                    [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                                    setPages(next);
-                                    setPageIdx(idx + 1);
-                                  }
-                                }}
-                                aria-label="Descendre"
-                              >
-                                <ArrowDown className="w-3.5 h-3.5" />
-                              </Button>
-                              {pages.length > 1 && (
-                                <Button size="sm" variant="ghost" onClick={() => setDeletePageConfirm(true)} aria-label="Supprimer">
-                                  <Trash2 className="w-3.5 h-3.5 text-[var(--sc-danger)]" />
-                                </Button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {rightTab === "docs" && (
-                  <div className="space-y-2">
-                    {docs.map((d) => (
-                      <div key={d.id} className="p-2.5 rounded-xl border border-[var(--sc-border)] space-y-2">
-                        <div className="font-medium text-sm truncate">{d.name}</div>
-                        <Button
-                          size="sm"
-                          variant={activeDocId === d.id && splitView ? "primary" : "secondary"}
-                          className="w-full"
-                          onClick={() => {
-                            setActiveDocId(d.id);
-                            setSplitView(true);
-                          }}
-                        >
-                          Ouvrir en Mode Double
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {rightTab === "ai" && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4 text-[var(--sc-accent)]" /> Assistant IA
-                      </span>
-                      <StatusBadge tone="simulation">Simulation</StatusBadge>
-                    </div>
-
-                    <Input placeholder="Posez votre question..." value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} />
-
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {["Explain", "Summarize", "Generate Quiz", "Explain Equation"].map((act) => (
-                        <Button key={act} size="sm" variant="secondary" onClick={() => runAiAction(act)}>
-                          {act}
-                        </Button>
-                      ))}
-                    </div>
-
-                    {aiLoading && <p className="text-xs text-[var(--sc-text-meta)]">Génération en cours...</p>}
-
-                    {aiReply && (
-                      <div className="p-3 rounded-xl bg-[var(--sc-bg)] border border-[var(--sc-border)] text-xs whitespace-pre-wrap space-y-2">
-                        <div>{aiReply}</div>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          className="w-full"
-                          onClick={() => {
-                            commitObjects([
-                              ...currentPage.objects,
-                              {
-                                id: `ai-${Date.now()}`,
-                                kind: "sticky",
-                                x: 120,
-                                y: 120,
-                                width: 320,
-                                height: 170,
-                                text: aiReply,
-                                bgColor: "#D1FAE5",
-                              },
-                            ]);
-                            showToast("Inséré sur le tableau");
-                          }}
-                          actionId="ai:insert"
-                        >
-                          Insérer sur le tableau
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </aside>
-          )}
         </div>
 
         {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
-        {!presentationMode && (openAttendance || openPicker || openRecTimer || openCameraPanel) && (
-          <div className="fixed right-5 top-20 z-40 flex flex-col gap-3 items-end max-h-[82vh] overflow-y-auto pointer-events-none">
+        {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
+          <div className="fixed right-24 top-20 z-40 flex flex-col gap-3 items-end max-h-[82vh] overflow-y-auto pointer-events-none">
             <div className="pointer-events-auto flex flex-col gap-3 items-end">
+              {openAi && (
+                <AiFloatingPanel
+                  contextTitle={currentPage.title}
+                  onClose={() => setOpenAi(false)}
+                  onInsertToBoard={(text) => {
+                    commitObjects([
+                      ...currentPage.objects,
+                      {
+                        id: `ai-${Date.now()}`,
+                        kind: "sticky",
+                        x: 120,
+                        y: 120,
+                        width: 320,
+                        height: 170,
+                        text,
+                        bgColor: "#D1FAE5",
+                      },
+                    ]);
+                    showToast("Inséré sur le tableau");
+                  }}
+                />
+              )}
               {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
               {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
               {openRecTimer && (

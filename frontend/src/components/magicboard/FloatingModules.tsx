@@ -12,6 +12,7 @@ import {
   Play,
   QrCode,
   RefreshCw,
+  Sparkles,
   Square,
   Timer as TimerIcon,
   Trash2,
@@ -21,7 +22,7 @@ import {
 } from "lucide-react";
 import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
-import { CourseService, LibraryService, StudentService } from "@/services/mock/services";
+import { AiService, CourseService, LibraryService, StudentService } from "@/services/mock/services";
 import { LibraryDocument, Student } from "@/services/mock/types";
 import { parseStudentsFile } from "@/utils/studentImport";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
@@ -574,6 +575,58 @@ export const CameraStatusFloatingPanel: React.FC<{
         >
           Ouvrir panneau de calibration (Legacy)
         </a>
+      </div>
+    </FloatingWindow>
+  );
+};
+
+/* ==================== 6. Assistant IA Flottant ==================== */
+export const AiFloatingPanel: React.FC<{
+  contextTitle: string;
+  onInsertToBoard: (text: string) => void;
+  onClose: () => void;
+}> = ({ contextTitle, onInsertToBoard, onClose }) => {
+  const [prompt, setPrompt] = useState("");
+  const [reply, setReply] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const runAction = async (action: string) => {
+    setLoading(true);
+    const res = await AiService.generate(action, prompt || contextTitle);
+    setReply(res);
+    setLoading(false);
+  };
+
+  return (
+    <FloatingWindow
+      title="Assistant IA"
+      icon={<Sparkles className="w-4 h-4" />}
+      isSimulation
+      onClose={onClose}
+      className="w-80 max-h-[75vh]"
+    >
+      <div className="space-y-3">
+        <Input
+          placeholder="Posez votre question..."
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+        />
+        <div className="grid grid-cols-2 gap-1.5 sc-action-group">
+          {["Explain", "Summarize", "Generate Quiz", "Explain Equation"].map((act) => (
+            <Button key={act} size="sm" variant="secondary" onClick={() => runAction(act)}>
+              {act}
+            </Button>
+          ))}
+        </div>
+        {loading && <p className="text-xs text-[var(--sc-text-meta)]">Génération en cours...</p>}
+        {reply && (
+          <div className="p-3 rounded-xl bg-[var(--sc-bg)] border border-[var(--sc-border)] text-xs whitespace-pre-wrap space-y-2">
+            <div>{reply}</div>
+            <Button size="sm" variant="primary" className="w-full" onClick={() => onInsertToBoard(reply)} actionId="ai:insert">
+              Insérer sur le tableau
+            </Button>
+          </div>
+        )}
       </div>
     </FloatingWindow>
   );

@@ -5,6 +5,7 @@ import {
   Camera,
   Copy,
   Dices,
+  Download,
   FileText,
   Folder,
   FolderOpen,
@@ -16,6 +17,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Search,
   Send,
   Sigma,
   Sparkles,
@@ -28,8 +30,9 @@ import {
 } from "lucide-react";
 import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
-import { AiService, CourseService, LibraryService, StudentService } from "@/services/mock/services";
-import { Course, LibraryDocument, Student } from "@/services/mock/types";
+import { AiService, CourseService, LibraryService, RecordingService, StudentService } from "@/services/mock/services";
+import { Course, LibraryDocument, RecordingItem, Student } from "@/services/mock/types";
+import { idbDeleteFile, idbGetFile } from "@/services/storage";
 import { parseStudentsFile } from "@/utils/studentImport";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
 
@@ -47,57 +50,71 @@ export const LibraryFloatingPanel: React.FC<{
   onToast: (msg: string) => void;
 }> = ({ onClose, onOpenDocument, onToast }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const didSyncRef = useRef(false);
   const [docs, setDocs] = useState<LibraryDocument[]>(() => LibraryService.list());
   const [courses, setCourses] = useState<Course[]>(() => CourseService.list());
   const [search, setSearch] = useState("");
+  const [showSearch, setShowSearch] = useState(false);
   const [selectedCourseId, setSelectedCourseId] = useState<string>(() => CourseService.list()[0]?.id ?? "");
-  const [creatingCourse, setCreatingCourse] = useState(false);
-  const [newCourseName, setNewCourseName] = useState("");
 
-  // Auto-enregistrer dans "Mes cours" tout PDF/PPTX déjà importé sans cours associé
+  // Nettoyage des doublons éventuels et rattachement unique à l'ouverture
   useEffect(() => {
+    if (didSyncRef.current) return;
+    didSyncRef.current = true;
+
     const currentDocs = LibraryService.list();
     let currentCourses = CourseService.list();
+
+    // Dédupliquer les cours ayant exactement le même nom
+    const seenNames = new Set<string>();
+    const dedupedCourses: Course[] = [];
+    let removedDupes = false;
+    for (const c of currentCourses) {
+      const key = c.name.trim().toLowerCase();
+      if (seenNames.has(key)) {
+        removedDupes = true;
+        continue;
+      }
+      seenNames.add(key);
+      dedupedCourses.push(c);
+    }
+    if (removedDupes) {
+      CourseService.saveAll(dedupedCourses);
+      currentCourses = dedupedCourses;
+    }
+
+    // Rattacher une seule fois les PDF/PPTX orphelins à un cours unique
     const unlinkedCourseDocs = currentDocs.filter(
       (d) => (d.type === "pdf" || d.type === "pptx") && (!d.courseId || !currentCourses.some((c) => c.id === d.courseId))
     );
-    if (unlinkedCourseDocs.length === 0) return;
+    if (unlinkedCourseDocs.length > 0) {
+      for (const d of unlinkedCourseDocs) {
+        const title = cleanCourseTitle(d.name);
+        let existing = currentCourses.find((c) => c.name.trim().toLowerCase() === title.toLowerCase());
+        if (!existing) {
+          existing = CourseService.create({
+            name: title,
+            subject: d.type.toUpperCase(),
+            description: `Cours importé (${d.name})`,
+          });
+          currentCourses = CourseService.list();
+        }
+        CourseService.update(existing.id, {
+          documentIds: Array.from(new Set([...existing.documentIds, d.id])),
+        });
+        LibraryService.update(d.id, { courseId: existing.id, folder: "Mes cours" });
+      }
+    }
 
-    for (const d of unlinkedCourseDocs) {
-      const created = CourseService.create({
-        name: cleanCourseTitle(d.name),
-        subject: d.type.toUpperCase(),
-        description: `Cours importé (${d.name})`,
-      });
-      CourseService.update(created.id, { documentIds: [d.id] });
-      LibraryService.update(d.id, { courseId: created.id, folder: "Mes cours" });
-    }
-    currentCourses = CourseService.list();
-    setCourses(currentCourses);
+    const finalCourses = CourseService.list();
+    setCourses(finalCourses);
     setDocs(LibraryService.list());
-    if (!selectedCourseId && currentCourses[0]) {
-      setSelectedCourseId(currentCourses[0].id);
-    }
-  }, [selectedCourseId]);
+    if (finalCourses[0]) setSelectedCourseId(finalCourses[0].id);
+  }, []);
 
   const refreshAll = () => {
     setCourses(CourseService.list());
     setDocs(LibraryService.list());
-  };
-
-  const handleCreateCourse = () => {
-    const title = newCourseName.trim();
-    if (!title) return;
-    const created = CourseService.create({
-      name: title,
-      subject: "Cours",
-      description: "",
-    });
-    setNewCourseName("");
-    setCreatingCourse(false);
-    setSelectedCourseId(created.id);
-    refreshAll();
-    onToast(`Cours « ${created.name} » créé`);
   };
 
   const handleImport = async (files: FileList | null) => {
@@ -111,13 +128,17 @@ export const LibraryFloatingPanel: React.FC<{
 
       let targetCourseId = selectedCourseId || undefined;
       if (isCourseDoc && !targetCourseId) {
-        const created = CourseService.create({
-          name: cleanCourseTitle(f.name),
-          subject: ext.toUpperCase(),
-          description: `Cours importé (${f.name})`,
-        });
-        targetCourseId = created.id;
-        lastCourseId = created.id;
+        const title = cleanCourseTitle(f.name);
+        const existing = CourseService.list().find((c) => c.name.trim().toLowerCase() === title.toLowerCase());
+        const target =
+          existing ??
+          CourseService.create({
+            name: title,
+            subject: ext.toUpperCase(),
+            description: `Cours importé (${f.name})`,
+          });
+        targetCourseId = target.id;
+        lastCourseId = target.id;
         courseCount++;
       }
 
@@ -141,11 +162,29 @@ export const LibraryFloatingPanel: React.FC<{
     );
   };
 
-  const handleDeleteCourse = (courseId: string) => {
+  const handleDeleteCourse = async (courseId: string) => {
+    const linkedDocs = LibraryService.list().filter((d) => d.courseId === courseId);
+    for (const d of linkedDocs) {
+      await LibraryService.remove(d.id);
+    }
     CourseService.remove(courseId);
     if (selectedCourseId === courseId) setSelectedCourseId("");
     refreshAll();
     onToast("Cours supprimé");
+  };
+
+  const handleDeleteAllCourses = async () => {
+    const allCourses = CourseService.list();
+    for (const c of allCourses) {
+      const linkedDocs = LibraryService.list().filter((d) => d.courseId === c.id);
+      for (const d of linkedDocs) {
+        await LibraryService.remove(d.id);
+      }
+    }
+    CourseService.saveAll([]);
+    setSelectedCourseId("");
+    refreshAll();
+    onToast("Tous les cours ont été supprimés");
   };
 
   const handleDeleteDoc = async (docId: string) => {
@@ -183,28 +222,34 @@ export const LibraryFloatingPanel: React.FC<{
       className="w-[340px] max-h-[78vh]"
     >
       <div className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Input
-            placeholder="Rechercher un cours, un PDF..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx"
-            className="hidden"
-            onChange={(e) => handleImport(e.target.files)}
-          />
-          <Button size="sm" variant="primary" onClick={() => fileRef.current?.click()} title="Importer un cours ou une image">
-            <Upload className="w-3.5 h-3.5" />
-          </Button>
-        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          multiple
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.ppt,.pptx"
+          className="hidden"
+          onChange={(e) => handleImport(e.target.files)}
+        />
+
+        {showSearch && (
+          <div className="flex items-center gap-1.5">
+            <Input
+              autoFocus
+              placeholder="Rechercher un cours, un PDF..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <Button size="sm" variant="ghost" onClick={() => setSearch("")}>
+                Effacer
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* Section MES COURS */}
         <div className="rounded-xl border border-[var(--sc-border)] p-2.5 bg-[var(--sc-bg)]/60 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1">
             <div className="text-xs font-bold text-[var(--sc-text-primary)] flex items-center gap-1.5">
               <Folder className="w-3.5 h-3.5 text-amber-500" />
               <span>Mes cours</span>
@@ -212,29 +257,41 @@ export const LibraryFloatingPanel: React.FC<{
                 {courses.length}
               </span>
             </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="!h-7 !px-2 text-[11px]"
-              onClick={() => setCreatingCourse((v) => !v)}
-            >
-              <Plus className="w-3.5 h-3.5" /> Nouveau
-            </Button>
-          </div>
-
-          {creatingCourse && (
-            <div className="flex items-center gap-1.5">
-              <Input
-                placeholder="Nom du cours..."
-                value={newCourseName}
-                onChange={(e) => setNewCourseName(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleCreateCourse()}
-              />
-              <Button size="sm" variant="primary" onClick={handleCreateCourse}>
-                OK
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-hand-target=""
+                onClick={() => {
+                  setShowSearch((v) => !v);
+                  if (showSearch) setSearch("");
+                }}
+                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                  showSearch
+                    ? "bg-[var(--sc-accent)] text-white"
+                    : "text-[var(--sc-text-secondary)] hover:bg-[var(--sc-surface)]"
+                }`}
+                title="Rechercher un cours"
+                aria-label="Rechercher un cours"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              {courses.length > 0 && (
+                <button
+                  type="button"
+                  data-hand-target=""
+                  onClick={handleDeleteAllCourses}
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                  title="Tout supprimer"
+                  aria-label="Supprimer tous les cours"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <Button size="sm" variant="primary" className="!h-7 !px-2 text-[11px]" onClick={() => fileRef.current?.click()}>
+                <Upload className="w-3 h-3" /> Importer
               </Button>
             </div>
-          )}
+          </div>
 
           {filteredCourses.length === 0 ? (
             <p className="text-[11px] text-[var(--sc-text-meta)] py-2 text-center">
@@ -313,9 +370,6 @@ export const LibraryFloatingPanel: React.FC<{
             <span className="text-[11px] font-bold text-[var(--sc-text-meta)] uppercase tracking-wider">
               Images &amp; Ressources ({resourceDocs.length})
             </span>
-            <Button size="sm" variant="secondary" className="!h-7 !px-2 text-[11px]" onClick={() => fileRef.current?.click()}>
-              <Upload className="w-3 h-3" /> Importer
-            </Button>
           </div>
 
           <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
@@ -642,6 +696,21 @@ export const RecordingTimerFloatingPanel: React.FC<{
   const [tab, setTab] = useState<"rec" | "timer">(initialTab);
   const [timerSec, setTimerSec] = useState(300);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [recordings, setRecordings] = useState<RecordingItem[]>(() => RecordingService.list());
+  const [activeVideoUrl, setActiveVideoUrl] = useState<string | null>(null);
+  const [activeRecTitle, setActiveRecTitle] = useState<string>("");
+
+  useEffect(() => {
+    const reload = () => setRecordings(RecordingService.list());
+    window.addEventListener("sc-recording-saved", reload);
+    return () => window.removeEventListener("sc-recording-saved", reload);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (activeVideoUrl) URL.revokeObjectURL(activeVideoUrl);
+    };
+  }, [activeVideoUrl]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -651,16 +720,42 @@ export const RecordingTimerFloatingPanel: React.FC<{
 
   const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 
+  const playRecording = async (rec: RecordingItem) => {
+    const file = await idbGetFile(rec.id);
+    if (!file) return;
+    if (activeVideoUrl) URL.revokeObjectURL(activeVideoUrl);
+    setActiveVideoUrl(URL.createObjectURL(file.blob));
+    setActiveRecTitle(rec.title);
+  };
+
+  const downloadRecording = async (rec: RecordingItem) => {
+    const file = await idbGetFile(rec.id);
+    if (!file) return;
+    const url = URL.createObjectURL(file.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${rec.title.replace(/[^a-zA-Z0-9_-]/g, "_")}.webm`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const deleteRecording = async (recId: string) => {
+    await idbDeleteFile(recId).catch(() => {});
+    const next = RecordingService.list().filter((r) => r.id !== recId);
+    RecordingService.saveAll(next);
+    setRecordings(next);
+  };
+
   return (
     <FloatingWindow
-      title={tab === "rec" ? "Enregistrement" : "Minuteur"}
+      title={tab === "rec" ? "Studio d'enregistrement" : "Minuteur"}
       icon={tab === "rec" ? <Video className="w-4 h-4" /> : <TimerIcon className="w-4 h-4" />}
       onClose={onClose}
-      className="w-72"
+      className="w-[340px] max-h-[78vh]"
     >
       <div className="flex gap-1.5 mb-3">
         <Button size="sm" variant={tab === "rec" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("rec")}>
-          REC
+          REC &amp; Vidéos
         </Button>
         <Button size="sm" variant={tab === "timer" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("timer")}>
           Minuteur
@@ -668,20 +763,97 @@ export const RecordingTimerFloatingPanel: React.FC<{
       </div>
 
       {tab === "rec" ? (
-        <div className="space-y-3 text-center">
-          <div className="flex items-center justify-center gap-2">
-            <span className={`w-3 h-3 rounded-full ${isRecording ? "bg-red-500 animate-pulse" : "bg-slate-400"}`} />
-            <span className="text-2xl font-mono font-bold">{fmt(recSeconds)}</span>
+        <div className="space-y-3">
+          <div className="rounded-xl bg-[#0F1F38] text-white p-3 text-center space-y-2.5">
+            <div className="flex items-center justify-center gap-2.5">
+              <span className={`w-3 h-3 rounded-full ${isRecording ? "bg-red-500 animate-pulse shadow-[0_0_10px_#ef4444]" : "bg-slate-400"}`} />
+              <span className="text-2xl font-mono font-bold tracking-wider">{fmt(recSeconds)}</span>
+            </div>
+            <Button
+              variant={isRecording ? "danger" : "primary"}
+              className="w-full"
+              onClick={onToggleRecording}
+              actionId="rec:toggle"
+            >
+              {isRecording ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              <span>{isRecording ? "Stop & Sauvegarder" : "Démarrer capture"}</span>
+            </Button>
           </div>
-          <Button
-            variant={isRecording ? "danger" : "primary"}
-            className="w-full"
-            onClick={onToggleRecording}
-            actionId="rec:toggle"
-          >
-            {isRecording ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-            <span>{isRecording ? "Stop & Sauvegarder" : "Démarrer capture"}</span>
-          </Button>
+
+          {/* Lecteur vidéo intégré */}
+          {activeVideoUrl && (
+            <div className="rounded-xl border border-[var(--sc-border)] bg-black overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-[#0F1F38] text-white text-[11px] font-semibold flex items-center justify-between">
+                <span className="truncate">{activeRecTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveVideoUrl(null)}
+                  className="text-slate-300 hover:text-white cursor-pointer text-xs"
+                >
+                  Fermer
+                </button>
+              </div>
+              <video src={activeVideoUrl} controls autoPlay className="w-full max-h-44 bg-black" />
+            </div>
+          )}
+
+          {/* Liste des vidéos enregistrées */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold text-[var(--sc-text-meta)] uppercase tracking-wider">
+              Vidéos enregistrées ({recordings.length})
+            </div>
+            {recordings.length === 0 ? (
+              <p className="text-xs text-[var(--sc-text-meta)] text-center py-2">
+                Aucune capture enregistrée. Cliquez sur « Démarrer capture » pour filmer le tableau.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                {recordings.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)]/60"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">{r.title}</div>
+                      <div className="text-[10px] text-[var(--sc-text-meta)]">
+                        {fmt(r.durationSec)} • {new Date(r.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        data-hand-target=""
+                        onClick={() => playRecording(r)}
+                        className="p-1.5 rounded-lg bg-[var(--sc-accent)] text-white hover:opacity-90 cursor-pointer"
+                        title="Lire la vidéo"
+                        aria-label={`Lire ${r.title}`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => downloadRecording(r)}
+                        className="p-1.5 rounded-lg bg-[var(--sc-surface)] border border-[var(--sc-border)] text-[var(--sc-text-secondary)] hover:text-[var(--sc-text-primary)] cursor-pointer"
+                        title="Télécharger (.webm)"
+                        aria-label={`Télécharger ${r.title}`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteRecording(r.id)}
+                        className="p-1.5 rounded-lg text-[var(--sc-text-meta)] hover:text-rose-500 cursor-pointer"
+                        title="Supprimer"
+                        aria-label={`Supprimer ${r.title}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3 text-center">

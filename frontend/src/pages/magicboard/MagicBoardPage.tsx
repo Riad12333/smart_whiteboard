@@ -10,6 +10,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Circle as CircleIcon,
   Columns2,
   Copy,
   Dices,
@@ -68,7 +69,7 @@ import {
 } from "@/components/magicboard/FloatingModules";
 import { useAppConfig } from "@/contexts/AppProviders";
 import { AiService, CourseService, LibraryService, RecordingService } from "@/services/mock/services";
-import { idbGetKV, idbSetKV } from "@/services/storage";
+import { idbGetKV, idbPutFile, idbSetKV } from "@/services/storage";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
 
 function rgbToHex([r, g, b]: [number, number, number]): string {
@@ -76,10 +77,12 @@ function rgbToHex([r, g, b]: [number, number, number]): string {
 }
 
 const PEN_COLORS = [
-  { id: "BLACK", label: "Noir", hex: rgbToHex(VISION_SAFE_PALETTE.BLACK) },
-  { id: "BLUE", label: "Bleu", hex: rgbToHex(VISION_SAFE_PALETTE.BLUE) },
-  { id: "RED", label: "Rouge", hex: rgbToHex(VISION_SAFE_PALETTE.RED) },
-  { id: "PURPLE", label: "Violet", hex: rgbToHex(VISION_SAFE_PALETTE.PURPLE) },
+  { id: "BLACK", label: "Noir", hex: rgbToHex(VISION_SAFE_PALETTE.BLACK), dark: "#020617" },
+  { id: "BLUE", label: "Bleu", hex: rgbToHex(VISION_SAFE_PALETTE.BLUE), dark: "#1E3A8A" },
+  { id: "RED", label: "Rouge", hex: rgbToHex(VISION_SAFE_PALETTE.RED), dark: "#7F1D1D" },
+  { id: "PURPLE", label: "Violet", hex: rgbToHex(VISION_SAFE_PALETTE.PURPLE), dark: "#4C1D95" },
+  { id: "EMERALD", label: "Émeraude", hex: "#059669", dark: "#064E3B" },
+  { id: "AMBER", label: "Ambre", hex: "#D97706", dark: "#78350F" },
 ];
 
 const CanvasImageNode: React.FC<{
@@ -133,6 +136,7 @@ export const MagicBoardPage: React.FC = () => {
 
   // Tools & Transform
   const [tool, setTool] = useState<StudioTool>("pen");
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [penColor, setPenColor] = useState<string>(PEN_COLORS[0].hex);
   const [strokeWidth, setStrokeWidth] = useState<number>(5);
   const [showGrid, setShowGrid] = useState(true);
@@ -183,6 +187,8 @@ export const MagicBoardPage: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recStartRef = useRef<number>(Date.now());
+  const recRafRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -450,6 +456,10 @@ export const MagicBoardPage: React.FC = () => {
 
   const toggleRecording = () => {
     if (isRecording) {
+      if (recRafRef.current) {
+        cancelAnimationFrame(recRafRef.current);
+        recRafRef.current = null;
+      }
       mediaRecorderRef.current?.stop();
       setIsRecording(false);
       showToast("Enregistrement sauvegardé");
@@ -457,30 +467,67 @@ export const MagicBoardPage: React.FC = () => {
     }
     const canvasEl = canvasWrapRef.current?.querySelector("canvas");
     setRecSeconds(0);
+    recStartRef.current = Date.now();
     if (!canvasEl || typeof MediaRecorder === "undefined") {
       setIsRecording(true);
       showToast("Capture démarrée (Simulation)");
       return;
     }
     try {
-      const stream = canvasEl.captureStream(30);
-      const mr = new MediaRecorder(stream);
-      mr.onstop = () => {
+      // Composite white background + Konva canvas so the recorded WebM has a clean white board
+      const compCanvas = document.createElement("canvas");
+      compCanvas.width = canvasEl.width || 1280;
+      compCanvas.height = canvasEl.height || 720;
+      const compCtx = compCanvas.getContext("2d");
+
+      const pumpFrame = () => {
+        if (compCtx && canvasEl.width > 0 && canvasEl.height > 0) {
+          if (compCanvas.width !== canvasEl.width || compCanvas.height !== canvasEl.height) {
+            compCanvas.width = canvasEl.width;
+            compCanvas.height = canvasEl.height;
+          }
+          compCtx.fillStyle = "#FFFFFF";
+          compCtx.fillRect(0, 0, compCanvas.width, compCanvas.height);
+          compCtx.drawImage(canvasEl, 0, 0);
+        }
+        recRafRef.current = requestAnimationFrame(pumpFrame);
+      };
+      pumpFrame();
+
+      const stream = compCanvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+          ? "video/webm;codecs=vp8"
+          : "video/webm";
+      const mr = new MediaRecorder(stream, { mimeType });
+      const chunks: BlobPart[] = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      mr.onstop = async () => {
+        const recId = `rec-${Date.now()}`;
+        const durationSec = Math.max(1, Math.round((Date.now() - recStartRef.current) / 1000));
+        const blob = new Blob(chunks, { type: mr.mimeType || "video/webm" });
+        if (blob.size > 0) {
+          await idbPutFile(recId, blob, blob.type).catch(() => {});
+        }
         const list = RecordingService.list();
         RecordingService.saveAll([
           {
-            id: `rec-${Date.now()}`,
+            id: recId,
             title: `Capture — ${currentPage.title}`,
-            courseName: activeCourse?.name ?? "Cours",
-            durationSec: Math.max(1, recSeconds),
+            courseName: activeCourse?.name ?? "Tableau",
+            durationSec,
             createdAt: new Date().toISOString(),
             markers: [{ timeSec: 0, label: currentPage.title }],
-            isSimulated: false,
+            isSimulated: blob.size === 0,
           },
           ...list,
         ]);
+        window.dispatchEvent(new CustomEvent("sc-recording-saved"));
       };
-      mr.start(500);
+      mr.start(400);
       mediaRecorderRef.current = mr;
       setIsRecording(true);
       showToast("Enregistrement démarré (REC)");
@@ -658,27 +705,92 @@ export const MagicBoardPage: React.FC = () => {
                   { id: "pen", label: "Stylo", icon: <Pen className="w-4 h-4" /> },
                   { id: "highlighter", label: "Surligneur", icon: <Highlighter className="w-4 h-4" /> },
                   { id: "eraser", label: "Gomme", icon: <Eraser className="w-4 h-4" /> },
-                  { id: "rect", label: "Formes", icon: <Shapes className="w-4 h-4" /> },
+                  { id: "rect", label: "Formes", icon: <Shapes className="w-4 h-4" />, isShapes: true },
                   { id: "text", label: "Texte", icon: <Type className="w-4 h-4" /> },
                   { id: "sticky", label: "Post-it", icon: <StickyNote className="w-4 h-4" /> },
-                ] as Array<{ id: StudioTool; label: string; icon: React.ReactNode }>
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-hand-target=""
-                  data-action={`tool:${item.id}`}
-                  aria-label={item.label}
-                  title={item.label}
-                  onClick={() => setTool(item.id)}
-                  className={`sc-transition flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-medium cursor-pointer min-w-[54px] min-h-[46px] ${
-                    tool === item.id ? "bg-[#059669] text-white shadow" : "text-slate-300 hover:bg-white/10"
-                  }`}
-                >
-                  {item.icon}
-                  <span className="mt-0.5">{item.label}</span>
-                </button>
-              ))}
+                ] as Array<{ id: StudioTool; label: string; icon: React.ReactNode; isShapes?: boolean }>
+              ).map((item) => {
+                const isShapeActive = item.isShapes && (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "arrow");
+                const active = item.isShapes ? isShapeActive : tool === item.id;
+                return (
+                  <div key={item.id} className="relative">
+                    <button
+                      type="button"
+                      data-hand-target=""
+                      data-action={`tool:${item.id}`}
+                      aria-label={item.label}
+                      title={item.label}
+                      onClick={() => {
+                        if (item.isShapes) {
+                          setShapeMenuOpen((v) => !v);
+                        } else {
+                          setShapeMenuOpen(false);
+                          setTool(item.id);
+                        }
+                      }}
+                      className={`sc-transition flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-medium cursor-pointer min-w-[54px] min-h-[46px] ${
+                        active ? "bg-[#059669] text-white shadow" : "text-slate-300 hover:bg-white/10"
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="mt-0.5">{item.label}</span>
+                    </button>
+
+                    {/* 3D RADIAL DEMI-CERCLE POUR LES FORMES */}
+                    {item.isShapes && shapeMenuOpen && (
+                      <div
+                        className="absolute left-full top-1/2 -translate-y-1/2 ml-2 z-50 pointer-events-none"
+                        style={{ width: 150, height: 220 }}
+                      >
+                        {/* Fond demi-cercle 3D */}
+                        <div
+                          className="absolute left-0 top-1/2 -translate-y-1/2 w-[124px] h-[216px] rounded-r-full bg-gradient-to-br from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl border border-l-0 border-white/20 shadow-[12px_0_30px_rgba(9,21,39,0.55),inset_0_1px_0_rgba(255,255,255,0.2)] pointer-events-auto"
+                        />
+                        {(
+                          [
+                            { id: "rect" as StudioTool, label: "Carré", icon: <Square className="w-4 h-4" />, angle: -56 },
+                            { id: "circle" as StudioTool, label: "Cercle", icon: <CircleIcon className="w-4 h-4" />, angle: -19 },
+                            { id: "triangle" as StudioTool, label: "Triangle", icon: <Triangle className="w-4 h-4" />, angle: 19 },
+                            { id: "arrow" as StudioTool, label: "Flèche", icon: <ArrowRight className="w-4 h-4" />, angle: 56 },
+                          ] as const
+                        ).map((sh) => {
+                          const rad = (sh.angle * Math.PI) / 180;
+                          const radius = 84;
+                          const x = Math.round(Math.cos(rad) * radius) - 18;
+                          const y = Math.round(Math.sin(rad) * radius);
+                          const isSelected = tool === sh.id;
+                          return (
+                            <button
+                              key={sh.id}
+                              type="button"
+                              data-hand-target=""
+                              data-action={`shape:${sh.id}`}
+                              aria-label={sh.label}
+                              title={sh.label}
+                              onClick={() => {
+                                setTool(sh.id);
+                                setShapeMenuOpen(false);
+                                showToast(`Forme : ${sh.label}`);
+                              }}
+                              style={{
+                                transform: `translate(${x}px, calc(-50% + ${y}px))`,
+                              }}
+                              className={`sc-transition pointer-events-auto absolute left-2 top-1/2 w-12 h-12 rounded-2xl flex flex-col items-center justify-center text-[10px] font-semibold border-t border-white/35 cursor-pointer select-none active:translate-y-[2px] ${
+                                isSelected
+                                  ? "bg-gradient-to-b from-emerald-400 to-emerald-700 text-white shadow-[0_5px_0_#064E3B,0_10px_20px_rgba(5,150,105,0.5)] scale-110"
+                                  : "bg-gradient-to-b from-[#234372] to-[#0E203B] text-white shadow-[0_5px_0_#050C17,0_8px_16px_rgba(0,0,0,0.45)] hover:from-[#2D548D] hover:scale-105"
+                              }`}
+                            >
+                              {sh.icon}
+                              <span className="mt-0.5 leading-none">{sh.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
               <input
                 ref={fileImgInputRef}
@@ -713,25 +825,36 @@ export const MagicBoardPage: React.FC = () => {
                 <span className="mt-0.5">PDF</span>
               </button>
 
-              {/* Vision-Safe Colors */}
-              <div className="border-t border-white/15 pt-1.5 mt-1 grid grid-cols-2 gap-1.5 justify-items-center">
-                {PEN_COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    data-hand-target=""
-                    data-action={`color:${c.id}`}
-                    aria-label={c.label}
-                    onClick={() => {
-                      setPenColor(c.hex);
-                      if (tool === "eraser" || tool === "select") setTool("pen");
-                    }}
-                    className={`w-6 h-6 rounded-full border-2 cursor-pointer ${
-                      penColor === c.hex ? "border-emerald-400 scale-110" : "border-white/40"
-                    }`}
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
+              {/* 3D Glossy Jewel Colors */}
+              <div className="border-t border-white/15 pt-2 mt-1 grid grid-cols-2 gap-2 justify-items-center">
+                {PEN_COLORS.map((c) => {
+                  const active = penColor === c.hex;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-hand-target=""
+                      data-action={`color:${c.id}`}
+                      aria-label={c.label}
+                      title={c.label}
+                      onClick={() => {
+                        setPenColor(c.hex);
+                        if (tool === "eraser" || tool === "select") setTool("pen");
+                      }}
+                      className={`sc-transition relative w-6 h-6 rounded-full cursor-pointer transition-transform ${
+                        active
+                          ? "scale-125 ring-2 ring-emerald-400 ring-offset-2 ring-offset-[#0F1F38]"
+                          : "hover:scale-110 opacity-90 hover:opacity-100"
+                      }`}
+                      style={{
+                        background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.65) 0%, ${c.hex} 48%, ${c.dark} 100%)`,
+                        boxShadow: active
+                          ? `0 4px 12px ${c.hex}99, inset 0 -2px 4px rgba(0,0,0,0.45)`
+                          : `0 3px 6px rgba(0,0,0,0.5), inset 0 -2px 3px rgba(0,0,0,0.4)`,
+                      }}
+                    />
+                  );
+                })}
               </div>
             </aside>
           )}

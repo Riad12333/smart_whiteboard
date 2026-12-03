@@ -1,9 +1,8 @@
 import React, { useEffect } from "react";
-import { HashRouter, Route, Routes } from "react-router-dom";
+import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppProviders } from "@/contexts/AppProviders";
-import { DashboardLayout } from "@/components/layout/DashboardLayout";
+import { MagicShell } from "@/components/magicboard/MagicShell";
 import { HandCursor } from "@/components/shared/HandCursor";
-import { OverviewPage } from "@/pages/dashboard/OverviewPage";
 import { CoursesPage } from "@/pages/courses/CoursesPage";
 import { LibraryPage } from "@/pages/library/LibraryPage";
 import { LessonPlannerPage } from "@/pages/planner/LessonPlannerPage";
@@ -34,9 +33,8 @@ const AppRoutes: React.FC = () => {
         <Route
           path="*"
           element={
-            <DashboardLayout>
+            <MagicShell>
               <Routes>
-                <Route path="/overview" element={<OverviewPage />} />
                 <Route path="/courses" element={<CoursesPage />} />
                 <Route path="/library" element={<LibraryPage />} />
                 <Route path="/planner" element={<LessonPlannerPage />} />
@@ -50,8 +48,9 @@ const AppRoutes: React.FC = () => {
                 <Route path="/communication" element={<CommunicationPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/design" element={<DesignSystemPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
-            </DashboardLayout>
+            </MagicShell>
           }
         />
       </Routes>

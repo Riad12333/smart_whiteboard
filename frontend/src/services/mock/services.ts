@@ -157,22 +157,89 @@ export const CommunicationService = {
   },
 };
 
+export type AiProvider = "pollinations" | "groq" | "gemini";
+
+export interface AiConfig {
+  provider: AiProvider;
+  apiKey: string;
+}
+
 export const AiService = {
+  getConfig(): AiConfig {
+    return lsRead<AiConfig>("sc_ai_config", { provider: "pollinations", apiKey: "" });
+  },
+  saveConfig(cfg: AiConfig): void {
+    lsWrite("sc_ai_config", cfg);
+  },
   async generate(action: string, prompt: string, docName?: string): Promise<string> {
-    await new Promise((r) => setTimeout(r, 350));
-    const contextNote = docName ? `\n\n[Référence document : ${docName}]` : "";
-    const templates: Record<string, string> = {
-      Explain: `Explication structurée (${prompt || "Notion du cours"}) :\n1. Définition : Principe fondamental appliqué en Vision par Ordinateur.\n2. Intuition : Passage de l'espace pixel brut à une représentation géométrique invariante.\n3. Point clé à retenir pour l'examen : Vérifier les hypothèses de linéarité et la sensibilité au bruit.${contextNote}`,
-      Summarize: `Résumé synthétique :\n• Objectif principal : stabiliser et projeter les coordonnées détectées.\n• Méthode : résolution DLT 8×8 + filtrage temporel adaptatif.\n• Limites : occultation totale et variation extrême d'éclairage.${contextNote}`,
-      "Generate Examples": `Exemples concrets :\n• Exemple 1 : Projection d'un point caméra (320, 240) vers le centre du tableau (640, 360).\n• Exemple 2 : Atténuation du tremblement de 4 px à < 0.5 px via le filtre 1€.${contextNote}`,
-      "Generate Exercises": `Exercice proposé (15 min) :\nSoient 4 coins mesurés en pixels caméra. Écrivez le système linéaire Ah = b associé et calculez la matrice d'homographie H normalisée (H33 = 1).${contextNote}`,
-      "Generate Quiz": `QCM Rapide (3 questions) :\nQ1. Combien de paires de points faut-il au minimum pour estimer une homographie 2D ? (Rép : 4 non colinéaires)\nQ2. Quel repère MediaPipe correspond au bout de l'index ? (Rép : Landmark 8)\nQ3. Quel filtre adapte sa fréquence de coupure à la vitesse ? (Rép : Filtre 1€)${contextNote}`,
-      "Improve Notes": `Notes reformulées pour le tableau :\n• Titre : Pipeline de Détection & Calibration\n• Étape 1 : Acquisition vidéo locale\n• Étape 2 : Extraction des points clés\n• Étape 3 : Projection DLT et lissage${contextNote}`,
-      Translate: `English Translation:\n"Interactive whiteboard controlled by hand tracking and a two-button presentation remote, preserving projective geometry accuracy."${contextNote}`,
-      "Mind Map": `Carte Mentale :\n[SMART CLASSROOM]\n  ├── Vision (Caméra, Détection, DLT)\n  ├── Interaction (Curseur 75px, Dwell, Télécommande)\n  └── Pédagogie (Canvas, PDF Split View, Présences QR)${contextNote}`,
-      "Explain Equation": `Explication de l'équation :\n[u, v, 1]^T ~ H · [x, y, 1]^T\nChaque coordonnée caméra (x, y) est exprimée en coordonnées homogènes, multipliée par la matrice projective 3×3 H, puis divisée par la 3e composante w pour obtenir la position exacte (u, v) sur le tableau.${contextNote}`,
-      "Ask My Document": `Réponse basée sur le document sélectionné :\nLe document détaille l'architecture modulaire séparant la couche présentation de la logique mathématique pure et du moteur de vision.${contextNote}`,
-    };
-    return templates[action] || `Réponse simulée pour "${action}" : ${prompt}${contextNote}`;
+    const cfg = this.getConfig();
+    const systemPrompt =
+      "Tu es l'assistant pédagogique de Smart Classroom (tableau blanc universitaire). Réponds de façon claire, structurée, concise et directement projetable sur un tableau, en français sauf si on te demande une traduction.";
+    const userPrompt = [
+      `Action demandée : ${action}`,
+      docName ? `Contexte du cours / page : ${docName}` : "",
+      `Requête : ${prompt || docName || action}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    // 1. Groq (API gratuite avec clé utilisateur dans localStorage)
+    if (cfg.provider === "groq" && cfg.apiKey.trim()) {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          temperature: 0.5,
+          max_tokens: 700,
+        }),
+      });
+      if (!res.ok) throw new Error(`Erreur Groq (${res.status})`);
+      const data = await res.json();
+      return data.choices?.[0]?.message?.content?.trim() || "Réponse vide.";
+    }
+
+    // 2. Gemini (API gratuite Google AI Studio avec clé utilisateur dans localStorage)
+    if (cfg.provider === "gemini" && cfg.apiKey.trim()) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+          }),
+        }
+      );
+      if (!res.ok) throw new Error(`Erreur Gemini (${res.status})`);
+      const data = await res.json();
+      return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "Réponse vide.";
+    }
+
+    // 3. Pollinations AI (100% gratuit, sans clé API requise)
+    const res = await fetch("https://text.pollinations.ai/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        model: "openai",
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`L'API IA gratuite a répondu avec le code ${res.status}.`);
+    }
+    const text = (await res.text()).trim();
+    if (!text) throw new Error("Réponse vide de l'API IA.");
+    return text;
   },
 };

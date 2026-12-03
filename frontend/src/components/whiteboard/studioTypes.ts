@@ -25,6 +25,7 @@ export interface StrokeObject extends BaseObject {
   color: string;
   strokeWidth: number;
   opacity: number;
+  dash?: number[];
 }
 
 export interface ShapeObject extends BaseObject {
@@ -34,6 +35,7 @@ export interface ShapeObject extends BaseObject {
   y: number;
   width: number;
   height: number;
+  rotation?: number;
   stroke: string;
   strokeWidth: number;
   fill?: string;
@@ -45,8 +47,10 @@ export interface TextObject extends BaseObject {
   y: number;
   text: string;
   fontSize: number;
+  fontFamily?: string;
   fontStyle: "normal" | "bold" | "italic" | "bold italic";
   fill: string;
+  rotation?: number;
 }
 
 export interface StickyObject extends BaseObject {
@@ -57,6 +61,7 @@ export interface StickyObject extends BaseObject {
   height: number;
   text: string;
   bgColor: string;
+  rotation?: number;
 }
 
 export interface ImageObject extends BaseObject {
@@ -66,6 +71,7 @@ export interface ImageObject extends BaseObject {
   width: number;
   height: number;
   src: string;
+  rotation?: number;
 }
 
 export type CanvasObject = StrokeObject | ShapeObject | TextObject | StickyObject | ImageObject;

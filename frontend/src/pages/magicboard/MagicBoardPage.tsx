@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Stage, Layer, Line, Rect, Circle, RegularPolygon, Arrow, Text as KonvaText, Group, Image as KonvaImage } from "react-konva";
+import { Stage, Layer, Line, Rect, Circle, RegularPolygon, Arrow, Text as KonvaText, Group, Image as KonvaImage, Transformer } from "react-konva";
 import type Konva from "konva";
 import {
   ArrowDown,
@@ -89,8 +89,11 @@ const CanvasImageNode: React.FC<{
   obj: Extract<CanvasObject, { kind: "image" }>;
   draggable: boolean;
   onSelect: () => void;
-  onDragEnd: (x: number, y: number) => void;
-}> = ({ obj, draggable, onSelect, onDragEnd }) => {
+  onDragStart?: () => void;
+  onDragMove?: (e: Konva.KonvaEventObject<DragEvent>) => void;
+  onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void;
+  onTransformEnd?: (e: Konva.KonvaEventObject<Event>) => void;
+}> = ({ obj, draggable, onSelect, onDragStart, onDragMove, onDragEnd, onTransformEnd }) => {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
     const el = new window.Image();
@@ -101,15 +104,20 @@ const CanvasImageNode: React.FC<{
   if (!img) return null;
   return (
     <KonvaImage
+      id={obj.id}
       image={img}
       x={obj.x}
       y={obj.y}
       width={obj.width}
       height={obj.height}
+      rotation={obj.rotation ?? 0}
       draggable={draggable && !obj.locked}
       onClick={onSelect}
       onTap={onSelect}
-      onDragEnd={(e) => onDragEnd(e.target.x(), e.target.y())}
+      onDragStart={onDragStart}
+      onDragMove={onDragMove}
+      onDragEnd={onDragEnd}
+      onTransformEnd={onTransformEnd}
     />
   );
 };
@@ -120,6 +128,9 @@ export const MagicBoardPage: React.FC = () => {
   const { resolvedTheme, setTheme, density, setDensity, setAccent } = useAppConfig();
 
   const stageRef = useRef<Konva.Stage | null>(null);
+  const layerRef = useRef<Konva.Layer | null>(null);
+  const trRef = useRef<Konva.Transformer | null>(null);
+  const trashRef = useRef<HTMLButtonElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const fileImgInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -139,8 +150,15 @@ export const MagicBoardPage: React.FC = () => {
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [penColor, setPenColor] = useState<string>(PEN_COLORS[0].hex);
   const [strokeWidth, setStrokeWidth] = useState<number>(5);
+  const [penDashed, setPenDashed] = useState<boolean>(false);
+  const [textFontFamily, setTextFontFamily] = useState<string>("Inter, sans-serif");
+  const [textFontSize, setTextFontSize] = useState<number>(24);
+  const [textBold, setTextBold] = useState<boolean>(true);
+  const [textItalic, setTextItalic] = useState<boolean>(false);
   const [showGrid, setShowGrid] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isDraggingObj, setIsDraggingObj] = useState(false);
+  const [trashHover, setTrashHover] = useState(false);
   const [stageSize, setStageSize] = useState({ width: 960, height: 580 });
   const [stageScale, setStageScale] = useState(1);
   const [stagePos, setStagePos] = useState({ x: 0, y: 0 });
@@ -293,8 +311,9 @@ export const MagicBoardPage: React.FC = () => {
         tool: strokeTool,
         points: [wx, wy],
         color: strokeTool === "eraser" ? "#FFFFFF" : penColor,
-        strokeWidth: strokeTool === "highlighter" ? 22 : strokeTool === "eraser" ? 28 : strokeWidth,
+        strokeWidth: strokeTool === "highlighter" ? Math.max(16, strokeWidth * 2.5) : strokeTool === "eraser" ? 28 : strokeWidth,
         opacity: strokeTool === "highlighter" ? 0.35 : 1,
+        dash: strokeTool === "pen" && penDashed ? [strokeWidth * 2.4, strokeWidth * 1.6] : undefined,
       };
       setUndoStack((prev) => [...prev.slice(-29), currentPage.objects]);
       setRedoStack([]);
@@ -303,8 +322,120 @@ export const MagicBoardPage: React.FC = () => {
       );
       setIsDrawing(true);
     },
-    [tool, penColor, strokeWidth, currentPage.objects, pageIdx]
+    [tool, penColor, strokeWidth, penDashed, currentPage.objects, pageIdx]
   );
+
+  // Attacher le Konva.Transformer à l'élément sélectionné en mode Sélection
+  useEffect(() => {
+    const tr = trRef.current;
+    const layer = layerRef.current;
+    if (!tr || !layer) return;
+    if (tool === "select" && selectedId) {
+      const node = layer.findOne(`#${selectedId}`);
+      tr.nodes(node ? [node] : []);
+    } else {
+      tr.nodes([]);
+    }
+    tr.getLayer()?.batchDraw();
+  }, [selectedId, tool, currentPage.objects]);
+
+  const isEventOverTrash = (evt: MouseEvent | TouchEvent): boolean => {
+    const trashEl = trashRef.current;
+    if (!trashEl) return false;
+    const rect = trashEl.getBoundingClientRect();
+    let cx = 0;
+    let cy = 0;
+    if ("changedTouches" in evt && evt.changedTouches.length > 0) {
+      cx = evt.changedTouches[0].clientX;
+      cy = evt.changedTouches[0].clientY;
+    } else if ("clientX" in evt) {
+      cx = evt.clientX;
+      cy = evt.clientY;
+    } else {
+      return false;
+    }
+    const pad = 22;
+    return cx >= rect.left - pad && cx <= rect.right + pad && cy >= rect.top - pad && cy <= rect.bottom + pad;
+  };
+
+  const handleObjectDragStart = (objId: string) => {
+    setSelectedId(objId);
+    setIsDraggingObj(true);
+  };
+
+  const handleObjectDragMove = (e: Konva.KonvaEventObject<DragEvent>) => {
+    setTrashHover(isEventOverTrash(e.evt));
+  };
+
+  const handleObjectDragEnd = (objId: string, e: Konva.KonvaEventObject<DragEvent>) => {
+    const overTrash = isEventOverTrash(e.evt);
+    setIsDraggingObj(false);
+    setTrashHover(false);
+    if (overTrash) {
+      commitObjects(currentPage.objects.filter((o) => o.id !== objId));
+      setSelectedId(null);
+      showToast("Élément supprimé");
+      return;
+    }
+    commitObjects(
+      currentPage.objects.map((o) => (o.id === objId ? { ...o, x: e.target.x(), y: e.target.y() } : o)),
+      false
+    );
+  };
+
+  const handleObjectTransformEnd = (obj: CanvasObject, node: Konva.Node) => {
+    const scaleX = node.scaleX();
+    const scaleY = node.scaleY();
+    const rot = node.rotation();
+    node.scaleX(1);
+    node.scaleY(1);
+
+    if (obj.kind === "shape") {
+      commitObjects(
+        currentPage.objects.map((o) =>
+          o.id === obj.id && o.kind === "shape"
+            ? {
+                ...o,
+                x: node.x(),
+                y: node.y(),
+                width: Math.max(24, Math.round(o.width * scaleX)),
+                height: Math.max(24, Math.round(o.height * scaleY)),
+                rotation: rot,
+              }
+            : o
+        )
+      );
+    } else if (obj.kind === "sticky" || obj.kind === "image") {
+      commitObjects(
+        currentPage.objects.map((o) =>
+          o.id === obj.id && (o.kind === "sticky" || o.kind === "image")
+            ? {
+                ...o,
+                x: node.x(),
+                y: node.y(),
+                width: Math.max(40, Math.round(o.width * scaleX)),
+                height: Math.max(40, Math.round(o.height * scaleY)),
+                rotation: rot,
+              }
+            : o
+        )
+      );
+    } else if (obj.kind === "text") {
+      commitObjects(
+        currentPage.objects.map((o) =>
+          o.id === obj.id && o.kind === "text"
+            ? {
+                ...o,
+                x: node.x(),
+                y: node.y(),
+                fontSize: Math.max(12, Math.round(o.fontSize * Math.max(scaleX, scaleY))),
+                rotation: rot,
+              }
+            : o
+        )
+      );
+    }
+  };
 
   const extendStrokeAt = useCallback(
     (wx: number, wy: number) => {
@@ -564,9 +695,9 @@ export const MagicBoardPage: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#E8EEF5] dark:bg-[#070C16] text-[var(--sc-text)] overflow-hidden p-2 md:p-3 gap-2.5">
-      {/* ==================== TOP FLOATING NAVY BAR ==================== */}
+      {/* ==================== TOP FLOATING 3D GLASS BAR ==================== */}
       {!presentationMode && (
-        <header className="bg-[#0F1F38] text-white rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 shadow-lg z-30 shrink-0">
+        <header className="bg-gradient-to-b from-[#162C4E] to-[#0A172C] text-white rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 border border-white/15 shadow-[0_10px_28px_rgba(6,15,30,0.38),inset_0_1px_0_rgba(255,255,255,0.2)] z-30 shrink-0">
           <div className="flex items-center gap-3 sc-action-group">
             <div className="flex items-center gap-2 pr-2">
               <div className="w-9 h-9 rounded-xl bg-[#059669] flex items-center justify-center">
@@ -695,9 +826,9 @@ export const MagicBoardPage: React.FC = () => {
 
         {/* Central Elevated Whiteboard Card */}
         <div className="flex-1 min-w-0 h-full bg-white dark:bg-[#0F172A] rounded-2xl border border-[var(--sc-border)] shadow-[var(--sc-shadow-md)] relative flex overflow-hidden">
-          {/* LEFT FLOATING DARK NAVY TOOLBAR */}
+          {/* LEFT FLOATING 3D GLASS TOOLBAR */}
           {!presentationMode && (
-            <aside className="absolute left-3 top-1/2 -translate-y-1/2 z-30 bg-[#0F1F38] text-white rounded-2xl p-2 flex flex-col gap-1.5 shadow-xl">
+            <aside className="absolute left-3 top-1/2 -translate-y-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl p-2 flex flex-col gap-1.5 border border-white/15 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)]">
               {(
                 [
                   { id: "select", label: "Sélection", icon: <MousePointer className="w-4 h-4" /> },
@@ -902,17 +1033,19 @@ export const MagicBoardPage: React.FC = () => {
               onTouchMove={handleStageMouseMove}
               onTouchEnd={() => isDrawing && setIsDrawing(false)}
             >
-              <Layer>
+              <Layer ref={layerRef}>
                 {gridLines}
                 {currentPage.objects.map((obj) => {
                   if (obj.kind === "stroke") {
                     return (
                       <Line
                         key={obj.id}
+                        id={obj.id}
                         points={obj.points}
                         stroke={obj.color}
                         strokeWidth={obj.strokeWidth}
                         opacity={obj.opacity}
+                        dash={obj.dash}
                         tension={0.4}
                         lineCap="round"
                         lineJoin="round"
@@ -923,17 +1056,19 @@ export const MagicBoardPage: React.FC = () => {
                   }
                   if (obj.kind === "shape") {
                     const common = {
+                      id: obj.id,
                       x: obj.x,
                       y: obj.y,
+                      rotation: obj.rotation ?? 0,
                       stroke: obj.stroke,
                       strokeWidth: obj.strokeWidth,
                       draggable: tool === "select" && !obj.locked,
                       onClick: () => setSelectedId(obj.id),
-                      onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) =>
-                        commitObjects(
-                          currentPage.objects.map((o) => (o.id === obj.id ? { ...o, x: e.target.x(), y: e.target.y() } : o)),
-                          false
-                        ),
+                      onTap: () => setSelectedId(obj.id),
+                      onDragStart: () => handleObjectDragStart(obj.id),
+                      onDragMove: handleObjectDragMove,
+                      onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => handleObjectDragEnd(obj.id, e),
+                      onTransformEnd: (e: Konva.KonvaEventObject<Event>) => handleObjectTransformEnd(obj, e.target),
                     };
                     if (obj.shapeType === "rect") return <Rect key={obj.id} {...common} width={obj.width} height={obj.height} cornerRadius={10} />;
                     if (obj.shapeType === "circle") return <Circle key={obj.id} {...common} radius={obj.width / 2} />;
@@ -944,20 +1079,41 @@ export const MagicBoardPage: React.FC = () => {
                     return (
                       <KonvaText
                         key={obj.id}
+                        id={obj.id}
                         x={obj.x}
                         y={obj.y}
+                        rotation={obj.rotation ?? 0}
                         text={obj.text}
                         fontSize={obj.fontSize}
+                        fontFamily={obj.fontFamily ?? "Inter, sans-serif"}
                         fontStyle={obj.fontStyle}
                         fill={obj.fill}
                         draggable={tool === "select"}
                         onClick={() => setSelectedId(obj.id)}
+                        onTap={() => setSelectedId(obj.id)}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
                       />
                     );
                   }
                   if (obj.kind === "sticky") {
                     return (
-                      <Group key={obj.id} x={obj.x} y={obj.y} draggable={tool === "select"} onClick={() => setSelectedId(obj.id)}>
+                      <Group
+                        key={obj.id}
+                        id={obj.id}
+                        x={obj.x}
+                        y={obj.y}
+                        rotation={obj.rotation ?? 0}
+                        draggable={tool === "select"}
+                        onClick={() => setSelectedId(obj.id)}
+                        onTap={() => setSelectedId(obj.id)}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                      >
                         <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={12} shadowBlur={10} shadowOpacity={0.12} />
                         <KonvaText text={obj.text} x={14} y={14} width={obj.width - 28} fontSize={15} lineHeight={1.35} fill="#0F172A" />
                       </Group>
@@ -970,25 +1126,176 @@ export const MagicBoardPage: React.FC = () => {
                         obj={obj}
                         draggable={tool === "select"}
                         onSelect={() => setSelectedId(obj.id)}
-                        onDragEnd={(nx, ny) =>
-                          commitObjects(
-                            currentPage.objects.map((o) => (o.id === obj.id ? { ...o, x: nx, y: ny } : o)),
-                            false
-                          )
-                        }
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
                       />
                     );
                   }
                   return null;
                 })}
+                <Transformer
+                  ref={trRef}
+                  rotateEnabled
+                  borderStroke="#059669"
+                  borderStrokeWidth={2}
+                  anchorStroke="#059669"
+                  anchorFill="#FFFFFF"
+                  anchorSize={10}
+                  anchorCornerRadius={3}
+                  boundBoxFunc={(oldBox, newBox) => (newBox.width < 20 || newBox.height < 20 ? oldBox : newBox)}
+                />
               </Layer>
             </Stage>
 
-            {/* RIGHT 3D FLOATING DOCK (Assistant IA, Présences QR, Tirage au sort, Enregistrement) */}
+            {/* BARRE CONTEXTUELLE STYLO / POLICE / ÉPAISSEUR */}
+            {!presentationMode && (tool === "pen" || tool === "highlighter" || tool === "text") && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#0A172C]/95 backdrop-blur-xl text-white rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 border border-white/15 shadow-[0_12px_28px_rgba(6,15,30,0.42),inset_0_1px_0_rgba(255,255,255,0.2)]">
+                {(tool === "pen" || tool === "highlighter") && (
+                  <>
+                    <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Épaisseur</span>
+                    <div className="flex items-center gap-1.5">
+                      {[2, 5, 9, 14].map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          data-hand-target=""
+                          onClick={() => setStrokeWidth(w)}
+                          className={`w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer transition-all ${
+                            strokeWidth === w ? "bg-emerald-500 shadow-[0_3px_10px_rgba(16,185,129,0.5)] scale-110" : "bg-white/10 hover:bg-white/20"
+                          }`}
+                          title={`${w}px`}
+                        >
+                          <span className="rounded-full bg-white" style={{ width: Math.min(16, w + 2), height: Math.min(16, w + 2) }} />
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={24}
+                      value={strokeWidth}
+                      onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                      className="w-20 accent-emerald-400 cursor-pointer"
+                      aria-label="Épaisseur du trait"
+                    />
+                    <span className="text-xs font-mono font-semibold w-8">{strokeWidth}px</span>
+                    {tool === "pen" && (
+                      <>
+                        <span className="h-4 w-px bg-white/20" />
+                        <button
+                          type="button"
+                          data-hand-target=""
+                          onClick={() => setPenDashed((d) => !d)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold cursor-pointer ${
+                            penDashed ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          {penDashed ? "Pointillé" : "Plein"}
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+
+                {tool === "text" && (
+                  <>
+                    <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Police</span>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { label: "Sans", val: "Inter, sans-serif" },
+                          { label: "Serif", val: "Georgia, serif" },
+                          { label: "Mono", val: "monospace" },
+                          { label: "Script", val: "'Comic Sans MS', cursive" },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.label}
+                          type="button"
+                          data-hand-target=""
+                          onClick={() => setTextFontFamily(f.val)}
+                          style={{ fontFamily: f.val }}
+                          className={`px-2.5 py-1 rounded-xl text-xs font-semibold cursor-pointer ${
+                            textFontFamily === f.val ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="h-4 w-px bg-white/20" />
+                    <div className="flex items-center gap-1">
+                      {[18, 24, 32, 42].map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          data-hand-target=""
+                          onClick={() => setTextFontSize(sz)}
+                          className={`px-2 py-1 rounded-xl text-xs font-semibold cursor-pointer ${
+                            textFontSize === sz ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          {sz}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      data-hand-target=""
+                      onClick={() => setTextBold((b) => !b)}
+                      className={`w-7 h-7 rounded-xl font-bold text-xs cursor-pointer ${
+                        textBold ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
+                      }`}
+                    >
+                      G
+                    </button>
+                    <button
+                      type="button"
+                      data-hand-target=""
+                      onClick={() => setTextItalic((i) => !i)}
+                      className={`w-7 h-7 rounded-xl italic font-serif text-xs cursor-pointer ${
+                        textItalic ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
+                      }`}
+                    >
+                      I
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ZONE CORBEILLE FLOTTANTE 3D (glisser-déposer ou clic pour supprimer l'élément sélectionné) */}
+            {!presentationMode && (selectedId || isDraggingObj) && (
+              <button
+                ref={trashRef}
+                type="button"
+                data-hand-target=""
+                data-action="canvas:trash"
+                aria-label="Supprimer l'élément sélectionné"
+                onClick={() => {
+                  if (!selectedId) return;
+                  commitObjects(currentPage.objects.filter((o) => o.id !== selectedId));
+                  setSelectedId(null);
+                  showToast("Élément supprimé");
+                }}
+                className={`sc-transition absolute bottom-20 right-28 z-40 flex items-center gap-2 px-4 py-3 rounded-2xl border-t border-white/30 text-white font-semibold text-xs cursor-pointer select-none ${
+                  trashHover
+                    ? "bg-gradient-to-b from-red-500 to-rose-700 scale-125 shadow-[0_8px_0_#881337,0_18px_36px_rgba(225,29,72,0.55)] animate-pulse"
+                    : "bg-gradient-to-b from-rose-500 to-red-700 shadow-[0_6px_0_#881337,0_12px_24px_rgba(225,29,72,0.38)] hover:scale-105"
+                }`}
+              >
+                <Trash2 className="w-5 h-5" />
+                <span>{isDraggingObj ? "Déposer ici pour supprimer" : "Supprimer"}</span>
+              </button>
+            )}
+
+            {/* RIGHT 3D FLOATING DOCK (4 Icônes 3D WOW) */}
             {!presentationMode && (
               <aside
                 aria-label="Outils pédagogiques flottants"
-                className="absolute right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-3 sc-action-group"
+                className="absolute right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-3 p-2 rounded-3xl bg-[#0B192E]/20 backdrop-blur-md border border-white/25 shadow-[0_16px_38px_rgba(6,15,30,0.28)] sc-action-group"
               >
                 {(
                   [
@@ -997,7 +1304,8 @@ export const MagicBoardPage: React.FC = () => {
                       label: "Assistant IA",
                       icon: <Sparkles className="w-5 h-5" />,
                       active: openAi,
-                      accent: "from-emerald-500 to-teal-700 shadow-[0_5px_0_#064e3b,0_12px_20px_rgba(4,120,87,0.35)]",
+                      glow: "bg-emerald-400/25 text-emerald-300",
+                      accent: "from-emerald-400 via-emerald-600 to-teal-800 shadow-[0_6px_0_#064e3b,0_14px_24px_rgba(5,150,105,0.48)]",
                       onClick: () => setOpenAi(!openAi),
                       actionId: "right3d:ai",
                     },
@@ -1006,7 +1314,8 @@ export const MagicBoardPage: React.FC = () => {
                       label: "Présences",
                       icon: <QrCode className="w-5 h-5" />,
                       active: openAttendance,
-                      accent: "from-sky-500 to-blue-700 shadow-[0_5px_0_#1e3a8a,0_12px_20px_rgba(25,113,194,0.35)]",
+                      glow: "bg-sky-400/25 text-sky-300",
+                      accent: "from-sky-400 via-blue-600 to-indigo-800 shadow-[0_6px_0_#1e3a8a,0_14px_24px_rgba(37,99,235,0.48)]",
                       onClick: () => setOpenAttendance(!openAttendance),
                       actionId: "right3d:qr",
                     },
@@ -1015,7 +1324,8 @@ export const MagicBoardPage: React.FC = () => {
                       label: "Tirage",
                       icon: <Dices className="w-5 h-5" />,
                       active: openPicker,
-                      accent: "from-amber-500 to-orange-600 shadow-[0_5px_0_#9a3412,0_12px_20px_rgba(217,119,6,0.35)]",
+                      glow: "bg-amber-400/25 text-amber-300",
+                      accent: "from-amber-400 via-orange-500 to-red-700 shadow-[0_6px_0_#9a3412,0_14px_24px_rgba(234,88,12,0.48)]",
                       onClick: () => setOpenPicker(!openPicker),
                       actionId: "right3d:picker",
                     },
@@ -1024,9 +1334,10 @@ export const MagicBoardPage: React.FC = () => {
                       label: isRecording ? "REC" : "Enregistrer",
                       icon: <Video className="w-5 h-5" />,
                       active: isRecording || Boolean(openRecTimer),
+                      glow: "bg-rose-400/25 text-rose-300",
                       accent: isRecording
-                        ? "from-red-500 to-rose-700 shadow-[0_5px_0_#881337,0_12px_20px_rgba(220,38,38,0.4)] animate-pulse"
-                        : "from-rose-500 to-red-700 shadow-[0_5px_0_#881337,0_12px_20px_rgba(220,38,38,0.3)]",
+                        ? "from-red-400 via-red-600 to-rose-800 shadow-[0_6px_0_#881337,0_14px_26px_rgba(225,29,72,0.55)] animate-pulse"
+                        : "from-rose-400 via-rose-600 to-red-800 shadow-[0_6px_0_#881337,0_14px_24px_rgba(225,29,72,0.42)]",
                       onClick: () => setOpenRecTimer(openRecTimer ? null : "rec"),
                       actionId: "right3d:rec",
                     },
@@ -1039,13 +1350,15 @@ export const MagicBoardPage: React.FC = () => {
                     data-action={btn.actionId}
                     aria-label={btn.label}
                     onClick={btn.onClick}
-                    className={`sc-transition group relative flex flex-col items-center justify-center w-[76px] min-h-[68px] px-2 py-2.5 rounded-2xl border-t border-white/30 text-white cursor-pointer select-none active:translate-y-[3px] active:shadow-none ${
+                    className={`sc-transition group relative flex flex-col items-center justify-center w-[78px] min-h-[72px] px-2 py-2.5 rounded-2xl border-t border-white/35 text-white cursor-pointer select-none active:translate-y-[4px] active:shadow-none ${
                       btn.active
                         ? `bg-gradient-to-b ${btn.accent} -translate-y-0.5`
-                        : "bg-gradient-to-b from-[#1A3154] to-[#0B192E] shadow-[0_5px_0_#050C17,0_10px_18px_rgba(11,31,58,0.28)] hover:-translate-y-0.5 hover:from-[#213D68]"
+                        : "bg-gradient-to-b from-[#1E3860] via-[#132644] to-[#091527] shadow-[0_6px_0_#040A14,0_12px_20px_rgba(9,21,39,0.38)] hover:-translate-y-1 hover:from-[#264778]"
                     }`}
                   >
-                    <span className="mb-1 transition-transform duration-150 group-hover:scale-110">{btn.icon}</span>
+                    <span className={`w-9 h-9 rounded-xl flex items-center justify-center mb-1 transition-transform duration-150 group-hover:scale-110 ${btn.active ? "bg-white/20 text-white" : btn.glow}`}>
+                      {btn.icon}
+                    </span>
                     <span className="text-[11px] font-semibold tracking-tight leading-tight text-center">{btn.label}</span>
                   </button>
                 ))}
@@ -1053,9 +1366,9 @@ export const MagicBoardPage: React.FC = () => {
             )}
           </div>
 
-          {/* BOTTOM FLOATING DARK NAVY DOCK (centré sur tout l'espace de travail pour ne jamais être coupé en Mode Double) */}
+          {/* BOTTOM FLOATING 3D GLASS DOCK */}
           {!presentationMode && (
-            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-[#0F1F38]/95 backdrop-blur-md text-white rounded-2xl px-3 py-1.5 flex flex-wrap items-center justify-center gap-1.5 shadow-2xl border border-white/10 max-w-[calc(100vw-220px)]">
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl px-3.5 py-1.5 flex flex-wrap items-center justify-center gap-1.5 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/15 max-w-[calc(100vw-220px)]">
               <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))} aria-label="Zoom -">
                 <ZoomOut className="w-4 h-4" />
               </Button>
@@ -1209,9 +1522,20 @@ export const MagicBoardPage: React.FC = () => {
           onSubmit={(e) => {
             e.preventDefault();
             if (textInput.trim()) {
+              const styleStr = textBold && textItalic ? "bold italic" : textBold ? "bold" : textItalic ? "italic" : "normal";
               commitObjects([
                 ...currentPage.objects,
-                { id: `txt-${Date.now()}`, kind: "text", x: 160, y: 140, text: textInput.trim(), fontSize: 24, fontStyle: "bold", fill: penColor },
+                {
+                  id: `txt-${Date.now()}`,
+                  kind: "text",
+                  x: 160,
+                  y: 140,
+                  text: textInput.trim(),
+                  fontSize: textFontSize,
+                  fontFamily: textFontFamily,
+                  fontStyle: styleStr,
+                  fill: penColor,
+                },
               ]);
             }
             setTextModalOpen(false);

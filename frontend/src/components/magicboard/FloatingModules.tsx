@@ -514,7 +514,7 @@ export const AttendanceFloatingPanel: React.FC<{
     <FloatingWindow
       title="Présence Anti-Triche"
       icon={<QrCode className="w-4 h-4" />}
-      badgeText="Rotatif 15s"
+      badgeText="3 min"
       onClose={onClose}
       className="w-[370px] max-h-[80vh]"
     >
@@ -525,18 +525,20 @@ export const AttendanceFloatingPanel: React.FC<{
           )}
           <div className="flex-1 space-y-2">
             <div className="p-2 rounded-xl bg-[#0F1F38] text-white text-center">
-              <div className="text-[10px] uppercase tracking-wider text-slate-300">Code Salle (15s)</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-300">Code Salle (3 min)</div>
               <div className="text-3xl font-mono font-extrabold tracking-widest text-emerald-400">{roomPin}</div>
             </div>
             <div>
               <div className="flex justify-between text-[11px] text-[var(--sc-text-meta)] mb-1">
-                <span>Renouvellement</span>
-                <span className="font-mono font-bold">{slotSec}s</span>
+                <span>Temps restant</span>
+                <span className="font-mono font-bold">
+                  {String(Math.floor(slotSec / 60)).padStart(2, "0")}:{String(slotSec % 60).padStart(2, "0")}
+                </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-[var(--sc-border)] overflow-hidden">
                 <div
                   className="h-full bg-[var(--sc-accent)] transition-all duration-300"
-                  style={{ width: `${(slotSec / 15) * 100}%` }}
+                  style={{ width: `${(slotSec / 180) * 100}%` }}
                 />
               </div>
             </div>

@@ -158,7 +158,7 @@ export const CheckinPage: React.FC = () => {
               onChange={(e) => setFullName(e.target.value)}
             />
             <Input
-              label="Code Salle (affiché au tableau — change toutes les 15s)"
+              label="Code Salle (affiché au tableau — valide 3 min)"
               placeholder="2 chiffres (ex: 47)"
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}

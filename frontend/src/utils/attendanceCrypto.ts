@@ -1,4 +1,4 @@
-export const SLOT_DURATION_MS = 15000;
+export const SLOT_DURATION_MS = 180000; // 3 minutes
 
 export function getTimeSlot(nowMs = Date.now()): number {
   return Math.floor(nowMs / SLOT_DURATION_MS);

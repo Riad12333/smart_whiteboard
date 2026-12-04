@@ -13,6 +13,8 @@ export type StudioTool =
   | "sticky"
   | "spotlight";
 
+export type MagicPenMode = "clean" | "complete" | "glow" | "rainbow";
+
 export interface BaseObject {
   id: string;
   locked?: boolean;
@@ -22,10 +24,14 @@ export interface StrokeObject extends BaseObject {
   kind: "stroke";
   tool: "pen" | "highlighter" | "eraser";
   points: number[]; // [x1, y1, x2, y2, ...]
+  x?: number;
+  y?: number;
+  rotation?: number;
   color: string;
   strokeWidth: number;
   opacity: number;
   dash?: number[];
+  magicEffect?: "glow" | "rainbow";
 }
 
 export interface ShapeObject extends BaseObject {

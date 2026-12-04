@@ -27,7 +27,7 @@ export const FloatingWindow: React.FC<FloatingWindowProps> = ({
     <section
       role="dialog"
       aria-label={title}
-      className={`bg-[var(--sc-surface)]/95 backdrop-blur-md border border-[var(--sc-border)] rounded-2xl shadow-[var(--sc-shadow-md)] flex flex-col overflow-hidden sc-transition z-40 ${className}`}
+      className={`ml-surface rounded-[26px] flex flex-col overflow-hidden sc-transition z-40 ml-animate-pop ${className}`}
     >
       <header className="px-4 py-2.5 border-b border-[var(--sc-border)] flex items-center justify-between gap-2 bg-[var(--sc-bg)]/60">
         <div className="flex items-center gap-2 min-w-0">

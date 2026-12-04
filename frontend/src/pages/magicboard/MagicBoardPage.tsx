@@ -8,14 +8,17 @@ import {
   ArrowUp,
   BookOpen,
   Camera,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Circle as CircleIcon,
   Columns2,
   Copy,
   Dices,
   Download,
   Eraser,
+  EyeOff,
   FileText,
   Focus,
   FolderOpen,
@@ -32,6 +35,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pen,
+  Play,
   Plus,
   QrCode,
   Redo2,
@@ -49,15 +53,19 @@ import {
   Type,
   Undo2,
   Video,
+  Wand2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { RadialMenu, RadialPanelId } from "@/components/magicboard/RadialMenu";
 import { VISION_SAFE_PALETTE } from "@vision/drawing.js";
 import { viewportToCanvas } from "@vision/interaction.js";
 import { Button, ConfirmDialog, IconButton, Input, Modal, StatusBadge, Tabs, Toast } from "@/components/ui/DesignSystem";
 import { PdfViewerPanel } from "@/components/documents/PdfViewerPanel";
 import { SpotlightOverlay } from "@/components/whiteboard/SpotlightOverlay";
-import { CanvasObject, StudioPage, StudioTool } from "@/components/whiteboard/studioTypes";
+import { CanvasObject, MagicPenMode, StudioPage, StudioTool } from "@/components/whiteboard/studioTypes";
+import { processMagicStroke } from "@/utils/magicPen";
 import { RICH_DEFAULT_PAGES } from "@/components/magicboard/RichDefaultLesson";
 import {
   AiFloatingPanel,
@@ -89,16 +97,21 @@ const CanvasImageNode: React.FC<{
   obj: Extract<CanvasObject, { kind: "image" }>;
   draggable: boolean;
   onSelect: () => void;
+  onDblSelect?: () => void;
+  onImageLoaded?: () => void;
   onDragStart?: () => void;
   onDragMove?: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void;
   onTransformEnd?: (e: Konva.KonvaEventObject<Event>) => void;
-}> = ({ obj, draggable, onSelect, onDragStart, onDragMove, onDragEnd, onTransformEnd }) => {
+}> = ({ obj, draggable, onSelect, onDblSelect, onImageLoaded, onDragStart, onDragMove, onDragEnd, onTransformEnd }) => {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
     const el = new window.Image();
     el.crossOrigin = "anonymous";
-    el.onload = () => setImg(el);
+    el.onload = () => {
+      setImg(el);
+      onImageLoaded?.();
+    };
     el.src = obj.src;
   }, [obj.src]);
   if (!img) return null;
@@ -112,8 +125,12 @@ const CanvasImageNode: React.FC<{
       height={obj.height}
       rotation={obj.rotation ?? 0}
       draggable={draggable && !obj.locked}
+      onMouseDown={onSelect}
+      onTouchStart={onSelect}
       onClick={onSelect}
       onTap={onSelect}
+      onDblClick={onDblSelect}
+      onDblTap={onDblSelect}
       onDragStart={onDragStart}
       onDragMove={onDragMove}
       onDragEnd={onDragEnd}
@@ -209,6 +226,39 @@ export const MagicBoardPage: React.FC = () => {
   // Recording
   const [isRecording, setIsRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
+  const [radialOpen, setRadialOpen] = useState(false);
+  const [radialInitialPanel, setRadialInitialPanel] = useState<RadialPanelId | null>(null);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [leftDockHidden, setLeftDockHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem("sc_ml_left_hidden") === "1"; } catch { return false; }
+  });
+  const [bottomBarHidden, setBottomBarHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem("sc_ml_bottom_hidden") === "1"; } catch { return false; }
+  });
+  const [headerHidden, setHeaderHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem("sc_ml_header_hidden") === "1"; } catch { return false; }
+  });
+  const [imageLoadTick, setImageLoadTick] = useState(0);
+  const [selectedScreenPos, setSelectedScreenPos] = useState<{ x: number; y: number } | null>(null);
+  const [orbPos, setOrbPos] = useState<{ x: number; y: number }>(() => {
+    try {
+      const raw = localStorage.getItem("sc_ml_orb_pos");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.x === "number" && typeof parsed?.y === "number") return parsed;
+      }
+    } catch { }
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+    return { x: vw - 76, y: vh - 76 };
+  });
+  const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
+  const [draggingOrb, setDraggingOrb] = useState(false);
+  const orbDragRef = useRef<{ px: number; py: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const [magicPenEnabled, setMagicPenEnabled] = useState(false);
+  const [magicPenMode, setMagicPenMode] = useState<MagicPenMode>("clean");
+  const [recentColors, setRecentColors] = useState<string[]>(["#6d4df2", "#3b82f6", "#ec4899", "#f59e0b", "#10b981"]);
+  const [presIdle, setPresIdle] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recStartRef = useRef<number>(Date.now());
   const recRafRef = useRef<number | null>(null);
@@ -319,6 +369,10 @@ export const MagicBoardPage: React.FC = () => {
         strokeWidth: strokeTool === "highlighter" ? Math.max(16, strokeWidth * 2.5) : strokeTool === "eraser" ? 28 : strokeWidth,
         opacity: strokeTool === "highlighter" ? 0.35 : 1,
         dash: strokeTool === "pen" && penDashed ? [strokeWidth * 2.4, strokeWidth * 1.6] : undefined,
+        magicEffect:
+          magicPenEnabled && strokeTool === "pen" && (magicPenMode === "glow" || magicPenMode === "rainbow")
+            ? magicPenMode
+            : undefined,
       };
       setUndoStack((prev) => [...prev.slice(-29), currentPage.objects]);
       setRedoStack([]);
@@ -327,8 +381,31 @@ export const MagicBoardPage: React.FC = () => {
       );
       setIsDrawing(true);
     },
-    [tool, penColor, strokeWidth, penDashed, currentPage.objects, pageIdx]
+    [tool, penColor, strokeWidth, penDashed, magicPenEnabled, magicPenMode, currentPage.objects, pageIdx]
   );
+
+  const updateSelectedScreenPos = useCallback(() => {
+    const layer = layerRef.current;
+    const wrap = canvasWrapRef.current;
+    if (!layer || !wrap || !selectedId || tool !== "select") {
+      setSelectedScreenPos(null);
+      return;
+    }
+    const node = layer.findOne(`#${selectedId}`);
+    if (!node) {
+      setSelectedScreenPos(null);
+      return;
+    }
+    const nodeRect = node.getClientRect({ relativeTo: layer.getStage() ?? undefined });
+    const wrapRect = wrap.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rawX = wrapRect.left + nodeRect.x + nodeRect.width / 2;
+    const rawY = wrapRect.top + nodeRect.y - 52;
+    const clampedX = Math.max(84, Math.min(vw - 84, rawX));
+    const clampedY = rawY < 86 ? Math.min(vh - 80, wrapRect.top + nodeRect.y + nodeRect.height + 16) : Math.max(86, rawY);
+    setSelectedScreenPos({ x: clampedX, y: clampedY });
+  }, [selectedId, tool]);
 
   // Attacher le Konva.Transformer à l'élément sélectionné en mode Sélection
   useEffect(() => {
@@ -342,7 +419,8 @@ export const MagicBoardPage: React.FC = () => {
       tr.nodes([]);
     }
     tr.getLayer()?.batchDraw();
-  }, [selectedId, tool, currentPage.objects]);
+    updateSelectedScreenPos();
+  }, [selectedId, tool, currentPage.objects, imageLoadTick, stageScale, stagePos, updateSelectedScreenPos]);
 
   const isEventOverTrash = (evt: MouseEvent | TouchEvent): boolean => {
     const trashEl = trashRef.current;
@@ -370,6 +448,7 @@ export const MagicBoardPage: React.FC = () => {
 
   const handleObjectDragMove = (e: Konva.KonvaEventObject<DragEvent>) => {
     setTrashHover(isEventOverTrash(e.evt));
+    updateSelectedScreenPos();
   };
 
   const handleObjectDragEnd = (objId: string, e: Konva.KonvaEventObject<DragEvent>) => {
@@ -400,13 +479,13 @@ export const MagicBoardPage: React.FC = () => {
         currentPage.objects.map((o) =>
           o.id === obj.id && o.kind === "shape"
             ? {
-                ...o,
-                x: node.x(),
-                y: node.y(),
-                width: Math.max(24, Math.round(o.width * scaleX)),
-                height: Math.max(24, Math.round(o.height * scaleY)),
-                rotation: rot,
-              }
+              ...o,
+              x: node.x(),
+              y: node.y(),
+              width: Math.max(24, Math.round(o.width * scaleX)),
+              height: Math.max(24, Math.round(o.height * scaleY)),
+              rotation: rot,
+            }
             : o
         )
       );
@@ -415,13 +494,13 @@ export const MagicBoardPage: React.FC = () => {
         currentPage.objects.map((o) =>
           o.id === obj.id && (o.kind === "sticky" || o.kind === "image")
             ? {
-                ...o,
-                x: node.x(),
-                y: node.y(),
-                width: Math.max(40, Math.round(o.width * scaleX)),
-                height: Math.max(40, Math.round(o.height * scaleY)),
-                rotation: rot,
-              }
+              ...o,
+              x: node.x(),
+              y: node.y(),
+              width: Math.max(40, Math.round(o.width * scaleX)),
+              height: Math.max(40, Math.round(o.height * scaleY)),
+              rotation: rot,
+            }
             : o
         )
       );
@@ -430,16 +509,26 @@ export const MagicBoardPage: React.FC = () => {
         currentPage.objects.map((o) =>
           o.id === obj.id && o.kind === "text"
             ? {
-                ...o,
-                x: node.x(),
-                y: node.y(),
-                fontSize: Math.max(12, Math.round(o.fontSize * Math.max(scaleX, scaleY))),
-                rotation: rot,
-              }
+              ...o,
+              x: node.x(),
+              y: node.y(),
+              fontSize: Math.max(12, Math.round(o.fontSize * Math.max(scaleX, scaleY))),
+              rotation: rot,
+            }
+            : o
+        )
+      );
+    } else if (obj.kind === "stroke") {
+      const scaledPts = obj.points.map((v, idx) => (idx % 2 === 0 ? v * scaleX : v * scaleY));
+      commitObjects(
+        currentPage.objects.map((o) =>
+          o.id === obj.id && o.kind === "stroke"
+            ? { ...o, x: node.x(), y: node.y(), rotation: rot, points: scaledPts }
             : o
         )
       );
     }
+    updateSelectedScreenPos();
   };
 
   const extendStrokeAt = useCallback(
@@ -535,7 +624,7 @@ export const MagicBoardPage: React.FC = () => {
     const world = toWorldPoint(pointer.x, pointer.y);
     if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
       beginStrokeAt(world.x, world.y);
-    } else if (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "arrow") {
+    } else if (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "line" || tool === "arrow") {
       const shape: CanvasObject = {
         id: `shp-${Date.now()}`,
         kind: "shape",
@@ -582,12 +671,32 @@ export const MagicBoardPage: React.FC = () => {
     extendStrokeAt(world.x, world.y);
   };
 
+  const handleStageMouseUp = () => {
+    if (!isDrawing) return;
+    setIsDrawing(false);
+    if (magicPenEnabled && tool === "pen" && (magicPenMode === "clean" || magicPenMode === "complete")) {
+      const last = currentPage.objects[currentPage.objects.length - 1];
+      if (last && last.kind === "stroke" && last.tool === "pen" && last.points.length >= 6) {
+        const { obj: converted, label } = processMagicStroke(last, magicPenMode);
+        setPages((prev) =>
+          prev.map((p, i) =>
+            i === pageIdx ? { ...p, objects: [...p.objects.slice(0, -1), converted] } : p
+          )
+        );
+        if (converted.kind === "shape") showToast(label);
+      }
+    }
+  };
+
   const insertImageToCanvas = (src: string) => {
+    const id = `img-${Date.now()}`;
     commitObjects([
       ...currentPage.objects,
-      { id: `img-${Date.now()}`, kind: "image", x: 100, y: 80, width: 320, height: 220, src },
+      { id, kind: "image", x: 100, y: 80, width: 320, height: 220, src },
     ]);
-    showToast("Image ajoutée au tableau");
+    setTool("select");
+    setSelectedId(id);
+    showToast("Image ajoutée et sélectionnée");
   };
 
   const toggleRecording = () => {
@@ -646,7 +755,7 @@ export const MagicBoardPage: React.FC = () => {
         const durationSec = Math.max(1, Math.round((Date.now() - recStartRef.current) / 1000));
         const blob = new Blob(chunks, { type: mr.mimeType || "video/webm" });
         if (blob.size > 0) {
-          await idbPutFile(recId, blob, blob.type).catch(() => {});
+          await idbPutFile(recId, blob, blob.type).catch(() => { });
         }
         const list = RecordingService.list();
         RecordingService.saveAll([
@@ -698,105 +807,275 @@ export const MagicBoardPage: React.FC = () => {
     return dots;
   }, [showGrid]);
 
+  const handleSelectColor = useCallback((hex: string) => {
+    setPenColor(hex);
+    setRecentColors((prev) => [hex, ...prev.filter((c) => c.toLowerCase() !== hex.toLowerCase())].slice(0, 5));
+    if (tool === "eraser" || tool === "select" || tool === "pan") {
+      setTool("pen");
+    }
+  }, [tool]);
+
+  // Keyboard shortcuts: M for Magic Radial Menu, Escape to close or exit presentation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape") {
+        if (presentationMode) {
+          setPresentationMode(false);
+          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+        } else if (radialOpen) {
+          setRadialOpen(false);
+        }
+      } else if (e.key.toLowerCase() === "m") {
+        setRadialInitialPanel(null);
+        setRadialOpen((o) => !o);
+      } else if (e.key.toLowerCase() === "h" && !presentationMode) {
+        const allHidden = headerHidden && leftDockHidden && bottomBarHidden;
+        setHeaderHidden(!allHidden);
+        setLeftDockHidden(!allHidden);
+        setBottomBarHidden(!allHidden);
+        showToast(allHidden ? "Barres affichées" : "Mode Zen activé (touche H)");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [presentationMode, radialOpen, headerHidden, leftDockHidden, bottomBarHidden]);
+
+  useEffect(() => {
+    try { localStorage.setItem("sc_ml_header_hidden", headerHidden ? "1" : "0"); } catch { }
+  }, [headerHidden]);
+
+  useEffect(() => {
+    try { localStorage.setItem("sc_ml_left_hidden", leftDockHidden ? "1" : "0"); } catch { }
+  }, [leftDockHidden]);
+
+  useEffect(() => {
+    try { localStorage.setItem("sc_ml_bottom_hidden", bottomBarHidden ? "1" : "0"); } catch { }
+  }, [bottomBarHidden]);
+
+  // Auto-hide presentation controls after 3s of pointer inactivity
+  useEffect(() => {
+    if (!presentationMode) {
+      setPresIdle(false);
+      return;
+    }
+    let timer = window.setTimeout(() => setPresIdle(true), 3000);
+    const wake = () => {
+      setPresIdle(false);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setPresIdle(true), 3000);
+    };
+    window.addEventListener("pointermove", wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", wake);
+    };
+  }, [presentationMode]);
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#E8EEF5] dark:bg-[#070C16] text-[var(--sc-text)] overflow-hidden p-2 md:p-3 gap-2.5">
-      {/* ==================== TOP FLOATING 3D GLASS BAR ==================== */}
+    <div className="relative h-screen w-screen overflow-hidden text-[var(--ml-text)]">
+      {/* Hidden Image Upload Input */}
+      <input
+        ref={fileImgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) insertImageToCanvas(URL.createObjectURL(f));
+          e.target.value = "";
+        }}
+      />
+
+      {/* ==================== TOP FLOATING MAGIC LIGHT HEADER ==================== */}
       {!presentationMode && (
-        <header className="bg-gradient-to-b from-[#162C4E] to-[#0A172C] text-white rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 border border-white/15 shadow-[0_10px_28px_rgba(6,15,30,0.38),inset_0_1px_0_rgba(255,255,255,0.2)] z-30 shrink-0">
-          <div className="flex items-center gap-3 sc-action-group">
-            <div className="flex items-center gap-2 pr-2">
-              <div className="w-9 h-9 rounded-xl bg-[#059669] flex items-center justify-center">
-                <GraduationCap className="w-5 h-5 text-white" />
+        <>
+          <header
+            className={`ml-glass ml-3d-top fixed left-4 right-4 top-3 z-30 flex h-[60px] items-center justify-between rounded-[30px] px-3.5 ${headerHidden ? "ml-hidden" : ""
+              }`}
+          >
+            {/* Left: Logo + Status */}
+            <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <GraduationCap className="h-8 w-8 text-[var(--ml-primary)]" />
+                <div className="hidden leading-tight sm:block">
+                  <b className="block text-sm font-bold text-[var(--ml-text)]">Smart Classroom</b>
+                  <small className="text-[11px] text-[var(--ml-muted)]">Interactive Whiteboard</small>
+                </div>
               </div>
-              <span className="font-bold tracking-tight text-base hidden sm:inline">SMART CLASSROOM</span>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:camera"
+                onClick={() => setOpenCameraPanel(!openCameraPanel)}
+                className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--ml-border)] bg-[var(--ml-surface)]/80 px-2.5 py-1 text-xs font-medium text-[var(--ml-muted)] transition hover:border-[var(--ml-primary)]"
+                title="État caméra & suivi"
+              >
+                <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
+                <span className="hidden md:inline">{vision.hasCamera ? "En ligne · Caméra" : `En ligne · ${vision.mode}`}</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-1.5 sc-action-group">
-              <Button
-                size="sm"
-                variant={!openLibrary ? "primary" : "ghost"}
-                className="!text-white hover:!bg-white/10"
+            {/* Center: SegmentedSwitch (Édition / Présentation) */}
+            <div className="relative hidden rounded-[26px] border border-[var(--ml-border)] bg-[var(--ml-surface)] p-1 sm:flex">
+              <div
+                className="ml-gradient-bg absolute bottom-1 left-1 top-1 w-[calc(50%-4px)] rounded-[22px] transition-transform duration-300"
+                style={{
+                  transitionTimingFunction: "var(--ease-spring)",
+                  transform: presentationMode ? "translateX(100%)" : "translateX(0%)",
+                }}
+              />
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:tableau"
                 onClick={() => {
-                  setOverviewMode(false);
+                  setPresentationMode(false);
                   setOpenLibrary(false);
                 }}
-                actionId="top:tableau"
+                className={`relative z-10 flex h-[36px] w-[112px] cursor-pointer items-center justify-center gap-1.5 text-xs font-semibold transition-colors ${!presentationMode ? "text-white" : "text-[var(--ml-muted)]"
+                  }`}
               >
-                <LayoutGrid className="w-4 h-4" />
-                <span>Tableau</span>
-              </Button>
-              <Button
-                size="sm"
-                variant={openLibrary ? "primary" : "ghost"}
-                className="!text-white hover:!bg-white/10"
-                onClick={() => setOpenLibrary(!openLibrary)}
-                actionId="top:documents"
+                <Pen className="h-3.5 w-3.5" /> Édition
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:presentation"
+                onClick={() => {
+                  setRadialOpen(false);
+                  setOpenLibrary(false);
+                  setPresentationMode(true);
+                  document.documentElement.requestFullscreen?.().catch(() => { });
+                }}
+                className={`relative z-10 flex h-[36px] w-[112px] cursor-pointer items-center justify-center gap-1.5 text-xs font-semibold transition-colors ${presentationMode ? "text-white" : "text-[var(--ml-muted)]"
+                  }`}
               >
-                <FolderOpen className="w-4 h-4" />
-                <span>Documents</span>
-              </Button>
+                <Play className="h-3.5 w-3.5" /> Présentation
+              </button>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 sc-action-group">
-            <StatusBadge tone={saveState === "saved" ? "ok" : "warning"}>
-              <Save className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{saveState === "saved" ? "Sauvegardé" : "Sync..."}</span>
-            </StatusBadge>
+            {/* Right: Undo, Redo, Fullscreen, Theme, Avatar, Hide */}
+            <div className="flex items-center gap-1.5 sc-action-group">
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:undo"
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                title="Annuler (Ctrl+Z)"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:shadow-[var(--ml-shadow-sm)] disabled:opacity-40"
+              >
+                <Undo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:redo"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                title="Rétablir (Ctrl+Y)"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:shadow-[var(--ml-shadow-sm)] disabled:opacity-40"
+              >
+                <Redo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:download"
+                onClick={() => {
+                  const stage = stageRef.current;
+                  if (!stage) return;
+                  const dataUrl = stage.toDataURL({ pixelRatio: 2 });
+                  const img = new window.Image();
+                  img.onload = () => {
+                    const off = document.createElement("canvas");
+                    off.width = img.width;
+                    off.height = img.height;
+                    const ctx = off.getContext("2d");
+                    if (ctx) {
+                      ctx.fillStyle = resolvedTheme === "dark" ? "#101128" : "#ffffff";
+                      ctx.fillRect(0, 0, off.width, off.height);
+                      ctx.drawImage(img, 0, 0);
+                    }
+                    const a = document.createElement("a");
+                    a.href = off.toDataURL("image/png");
+                    a.download = `${(currentPage.title || "tableau").replace(/\s+/g, "_")}.png`;
+                    a.click();
+                    showToast("Page du tableau téléchargée (PNG)");
+                  };
+                  img.src = dataUrl;
+                }}
+                title="Télécharger la page du tableau (PNG)"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:shadow-[var(--ml-shadow-sm)]"
+              >
+                <Download className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:fullscreen"
+                onClick={() => {
+                  if (document.fullscreenElement) {
+                    document.exitFullscreen?.().catch(() => { });
+                  } else {
+                    document.documentElement.requestFullscreen?.().catch(() => showToast("Plein écran indisponible ici"));
+                  }
+                }}
+                title="Plein écran"
+                className="hidden h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:shadow-[var(--ml-shadow-sm)] md:flex"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:theme"
+                onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+                title="Thème clair / sombre"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:shadow-[var(--ml-shadow-sm)]"
+              >
+                {resolvedTheme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+              <div className="ml-gradient-bg hidden h-10 w-10 items-center justify-center rounded-full text-sm font-bold sm:flex">
+                R
+              </div>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="top:hide-header"
+                onClick={() => setHeaderHidden(true)}
+                title="Masquer le header (H)"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[14px] border border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] transition hover:-translate-y-0.5 hover:text-[var(--ml-primary)]"
+              >
+                <ChevronUp className="h-4 w-4" />
+              </button>
+            </div>
+          </header>
 
-            <IconButton label="Annuler" onClick={handleUndo} disabled={undoStack.length === 0} className="!bg-white/10 !text-white !border-white/15">
-              <Undo2 className="w-4 h-4" />
-            </IconButton>
-            <IconButton label="Rétablir" onClick={handleRedo} disabled={redoStack.length === 0} className="!bg-white/10 !text-white !border-white/15">
-              <Redo2 className="w-4 h-4" />
-            </IconButton>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              className="!text-white !bg-white/10 hover:!bg-white/20"
-              onClick={() => setOpenCameraPanel(!openCameraPanel)}
-              actionId="top:camera"
+          {/* 3D Crystal Top Pill to summon Header */}
+          {headerHidden && (
+            <button
+              type="button"
+              data-hand-target=""
+              data-action="top:show-header"
+              onClick={() => setHeaderHidden(false)}
+              title="Afficher le header (H)"
+              className="ml-edge-pill ml-animate-up fixed left-1/2 top-0 z-30 flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-b-[20px] border-t-0 px-5 text-xs font-semibold text-[var(--ml-primary)]"
             >
-              <span className={`w-2.5 h-2.5 rounded-full ${vision.hasCamera ? "bg-emerald-400" : "bg-amber-400"}`} />
-              <span>{vision.hasCamera ? "Caméra: OK" : `Mode: ${vision.mode}`}</span>
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              className="!text-white !bg-white/10"
-              onClick={() => setDensity(density === "projection" ? "bureau" : "projection")}
-              actionId="top:density"
-            >
-              {density === "projection" ? "Projection" : "Bureau"}
-            </Button>
-
-            <IconButton
-              label="Thème"
-              onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-              className="!bg-white/10 !text-white !border-white/15"
-            >
-              {resolvedTheme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </IconButton>
-
-            <IconButton
-              label="Réglages"
-              onClick={() => navigate("/settings")}
-              className="!bg-white/10 !text-white !border-white/15"
-              actionId="top:settings"
-            >
-              <Settings className="w-4 h-4" />
-            </IconButton>
-          </div>
-        </header>
+              <ChevronDown className="h-4 w-4" />
+              <span>Menu</span>
+            </button>
+          )}
+        </>
       )}
 
-      {/* ==================== MAIN MAGIC BOARD AREA ==================== */}
-      <div className="flex-1 min-h-0 relative flex gap-2.5">
+      {/* ==================== MAIN FULL-SCREEN STAGE ==================== */}
+      <div className="relative flex h-full w-full">
         {/* Floating Left Library Panel (when opened) */}
         {openLibrary && !presentationMode && (
-          <div className="shrink-0 z-30">
+          <div className="fixed bottom-20 left-4 top-[88px] z-40 ml-animate-up">
             <LibraryFloatingPanel
               onClose={() => setOpenLibrary(false)}
               onToast={showToast}
@@ -804,185 +1083,191 @@ export const MagicBoardPage: React.FC = () => {
                 setDocsVersion((v) => v + 1);
                 setActiveDocId(docId);
                 setSplitView(true);
+                setOpenLibrary(false);
                 showToast("Document ouvert en Mode Double");
               }}
             />
           </div>
         )}
 
-        {/* Central Elevated Whiteboard Card */}
-        <div className="flex-1 min-w-0 h-full bg-white dark:bg-[#0F172A] rounded-2xl border border-[var(--sc-border)] shadow-[var(--sc-shadow-md)] relative flex overflow-hidden">
-          {/* LEFT FLOATING 3D GLASS TOOLBAR (2-colonnes compact pour s'adapter à tous les écrans sans coupure) */}
+        {/* Full-screen Whiteboard Area */}
+        <div className="relative flex h-full w-full min-w-0 flex-1 overflow-hidden">
+          {/* LEFT FLOATING DOCK (IA + Présences + Tirage + Record + Repli + Masquer 3D) */}
           {!presentationMode && (
-            <aside className="absolute left-3 top-1/2 -translate-y-1/2 z-30 w-[124px] bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl p-2 flex flex-col gap-2 border border-white/15 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)]">
-              <div className="grid grid-cols-2 gap-1">
+            <>
+              <nav
+                aria-label="Outils pédagogiques"
+                className={`ml-glass ml-3d-left fixed left-4 top-[92px] z-30 flex flex-col gap-1.5 rounded-[26px] p-2 ${dockCollapsed ? "w-[60px]" : "w-[76px]"
+                  } ${leftDockHidden ? "ml-hidden" : ""}`}
+              >
                 {(
                   [
-                    { id: "select", label: "Sélection", icon: <MousePointer className="w-4 h-4" /> },
-                    { id: "pan", label: "Déplacer", icon: <Hand className="w-4 h-4" /> },
-                    { id: "pen", label: "Stylo", icon: <Pen className="w-4 h-4" /> },
-                    { id: "highlighter", label: "Surlign.", icon: <Highlighter className="w-4 h-4" /> },
-                    { id: "eraser", label: "Gomme", icon: <Eraser className="w-4 h-4" /> },
-                    { id: "rect", label: "Formes", icon: <Shapes className="w-4 h-4" />, isShapes: true },
-                    { id: "text", label: "Texte", icon: <Type className="w-4 h-4" /> },
-                    { id: "sticky", label: "Post-it", icon: <StickyNote className="w-4 h-4" /> },
-                  ] as Array<{ id: StudioTool; label: string; icon: React.ReactNode; isShapes?: boolean }>
-                ).map((item) => {
-                  const isShapeActive = item.isShapes && (tool === "rect" || tool === "circle" || tool === "triangle" || tool === "arrow");
-                  const active = item.isShapes ? isShapeActive : tool === item.id;
-                  return (
-                    <div key={item.id} className="relative">
-                      <button
-                        type="button"
-                        data-hand-target=""
-                        data-action={`tool:${item.id}`}
-                        aria-label={item.label}
-                        title={item.label}
-                        onClick={() => {
-                          if (item.isShapes) {
-                            setShapeMenuOpen((v) => !v);
-                          } else {
-                            setShapeMenuOpen(false);
-                            setTool(item.id);
-                          }
-                        }}
-                        className={`sc-transition w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] font-medium cursor-pointer min-h-[42px] ${
-                          active ? "bg-[#059669] text-white shadow" : "text-slate-300 hover:bg-white/10"
-                        }`}
-                      >
-                        {item.icon}
-                        <span className="mt-0.5 leading-none">{item.label}</span>
-                      </button>
+                    {
+                      id: "ai",
+                      label: "IA",
+                      icon: <Sparkles className="h-5 w-5" />,
+                      active: openAi,
+                      onClick: () => setOpenAi(!openAi),
+                      actionId: "dock:ai",
+                    },
+                    {
+                      id: "qr",
+                      label: "Présences",
+                      icon: <QrCode className="h-5 w-5" />,
+                      active: openAttendance,
+                      onClick: () => setOpenAttendance(!openAttendance),
+                      actionId: "dock:qr",
+                    },
+                    {
+                      id: "picker",
+                      label: "Tirage",
+                      icon: <Dices className="h-5 w-5" />,
+                      active: openPicker,
+                      onClick: () => setOpenPicker(!openPicker),
+                      actionId: "dock:picker",
+                    },
+                    {
+                      id: "rec",
+                      label: isRecording ? "REC" : "Record",
+                      icon: <Video className="h-5 w-5" />,
+                      active: isRecording || Boolean(openRecTimer),
+                      danger: isRecording,
+                      onClick: () => setOpenRecTimer(openRecTimer ? null : "rec"),
+                      actionId: "dock:rec",
+                    },
+                    {
+                      id: "magicpen",
+                      label: "Magic Pen",
+                      icon: <Wand2 className="h-5 w-5" />,
+                      active: magicPenEnabled,
+                      onClick: () => {
+                        const next = !magicPenEnabled;
+                        setMagicPenEnabled(next);
+                        if (next) setTool("pen");
+                        showToast(next ? "Magic Pen activé ✨" : "Magic Pen désactivé");
+                      },
+                      actionId: "dock:magicpen",
+                    },
+                  ] as Array<{
+                    id: string;
+                    label: string;
+                    icon: React.ReactNode;
+                    active: boolean;
+                    danger?: boolean;
+                    onClick: () => void;
+                    actionId: string;
+                  }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-hand-target=""
+                    data-action={item.actionId}
+                    onClick={item.onClick}
+                    title={item.label}
+                    className={`sc-transition flex w-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[18px] ${dockCollapsed ? "h-[46px]" : "h-[60px]"
+                      } ${item.danger
+                        ? "bg-rose-600 text-white shadow-[0_8px_20px_rgba(225,29,72,0.45)] animate-pulse"
+                        : item.active
+                          ? "ml-gradient-bg"
+                          : "text-[var(--ml-muted)] hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-text)]"
+                      }`}
+                  >
+                    {item.icon}
+                    {!dockCollapsed && <span className="text-[11px] font-medium leading-tight">{item.label}</span>}
+                  </button>
+                ))}
+                <div className="flex items-center gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    data-hand-target=""
+                    data-action="dock:collapse"
+                    onClick={() => setDockCollapsed((c) => !c)}
+                    title={dockCollapsed ? "Déplier" : "Compact"}
+                    className="flex h-[34px] flex-1 cursor-pointer items-center justify-center rounded-[12px] text-[var(--ml-muted)] transition hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-text)]"
+                  >
+                    <ChevronLeft className={`h-4 w-4 transition-transform duration-300 ${dockCollapsed ? "rotate-180" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-hand-target=""
+                    data-action="dock:hide-left"
+                    onClick={() => setLeftDockHidden(true)}
+                    title="Masquer la barre gauche (H)"
+                    className="flex h-[34px] flex-1 cursor-pointer items-center justify-center rounded-[12px] text-[var(--ml-muted)] transition hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-primary)]"
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </nav>
 
-                      {/* 3D RADIAL DEMI-CERCLE POUR LES FORMES */}
-                      {item.isShapes && shapeMenuOpen && (
-                        <div
-                          className="absolute left-full top-1/2 -translate-y-1/2 ml-2 z-50 pointer-events-none"
-                          style={{ width: 150, height: 220 }}
-                        >
-                          <div
-                            className="absolute left-0 top-1/2 -translate-y-1/2 w-[124px] h-[216px] rounded-r-full bg-gradient-to-br from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl border border-l-0 border-white/20 shadow-[12px_0_30px_rgba(9,21,39,0.55),inset_0_1px_0_rgba(255,255,255,0.2)] pointer-events-auto"
-                          />
-                          {(
-                            [
-                              { id: "rect" as StudioTool, label: "Carré", icon: <Square className="w-4 h-4" />, angle: -56 },
-                              { id: "circle" as StudioTool, label: "Cercle", icon: <CircleIcon className="w-4 h-4" />, angle: -19 },
-                              { id: "triangle" as StudioTool, label: "Triangle", icon: <Triangle className="w-4 h-4" />, angle: 19 },
-                              { id: "arrow" as StudioTool, label: "Flèche", icon: <ArrowRight className="w-4 h-4" />, angle: 56 },
-                            ] as const
-                          ).map((sh) => {
-                            const rad = (sh.angle * Math.PI) / 180;
-                            const radius = 84;
-                            const x = Math.round(Math.cos(rad) * radius) - 18;
-                            const y = Math.round(Math.sin(rad) * radius);
-                            const isSelected = tool === sh.id;
-                            return (
-                              <button
-                                key={sh.id}
-                                type="button"
-                                data-hand-target=""
-                                data-action={`shape:${sh.id}`}
-                                aria-label={sh.label}
-                                title={sh.label}
-                                onClick={() => {
-                                  setTool(sh.id);
-                                  setShapeMenuOpen(false);
-                                  showToast(`Forme : ${sh.label}`);
-                                }}
-                                style={{
-                                  transform: `translate(${x}px, calc(-50% + ${y}px))`,
-                                }}
-                                className={`sc-transition pointer-events-auto absolute left-2 top-1/2 w-12 h-12 rounded-2xl flex flex-col items-center justify-center text-[10px] font-semibold border-t border-white/35 cursor-pointer select-none active:translate-y-[2px] ${
-                                  isSelected
-                                    ? "bg-gradient-to-b from-emerald-400 to-emerald-700 text-white shadow-[0_5px_0_#064E3B,0_10px_20px_rgba(5,150,105,0.5)] scale-110"
-                                    : "bg-gradient-to-b from-[#234372] to-[#0E203B] text-white shadow-[0_5px_0_#050C17,0_8px_16px_rgba(0,0,0,0.45)] hover:from-[#2D548D] hover:scale-105"
-                                }`}
-                              >
-                                {sh.icon}
-                                <span className="mt-0.5 leading-none">{sh.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                <input
-                  ref={fileImgInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) insertImageToCanvas(URL.createObjectURL(f));
-                  }}
-                />
-                <button
-                  type="button"
-                  data-hand-target=""
-                  data-action="tool:image"
-                  onClick={() => fileImgInputRef.current?.click()}
-                  className="w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] text-slate-300 hover:bg-white/10 cursor-pointer min-h-[42px]"
+              {/* 3D Magic Pen Categories Floating Capsule (when Magic Pen is active) */}
+              {magicPenEnabled && !leftDockHidden && (
+                <div
+                  className={`ml-glass ml-animate-pop fixed top-[92px] z-30 flex flex-col gap-1.5 rounded-[22px] p-2 ${dockCollapsed ? "left-[86px]" : "left-[102px]"
+                    }`}
                 >
-                  <ImageIcon className="w-4 h-4" />
-                  <span className="mt-0.5 leading-none">Image</span>
-                </button>
-                <button
-                  type="button"
-                  data-hand-target=""
-                  data-action="tool:pdf"
-                  onClick={() => setSplitView(!splitView)}
-                  className={`w-full flex flex-col items-center justify-center px-1 py-1.5 rounded-xl text-[10px] cursor-pointer min-h-[42px] ${
-                    splitView ? "bg-[#059669] text-white" : "text-slate-300 hover:bg-white/10"
-                  }`}
-                >
-                  <FileText className="w-4 h-4" />
-                  <span className="mt-0.5 leading-none">PDF</span>
-                </button>
-              </div>
-
-              {/* 3D Glossy Jewel Colors (3x2) */}
-              <div className="border-t border-white/15 pt-2 grid grid-cols-3 gap-2 justify-items-center">
-                {PEN_COLORS.map((c) => {
-                  const active = penColor === c.hex;
-                  return (
+                  <span className="px-2 pt-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ml-primary)]">
+                    Magic Pen
+                  </span>
+                  {(
+                    [
+                      { id: "clean", label: "Magic Clean", desc: "Nettoie & redresse" },
+                      { id: "complete", label: "Magic Complete", desc: "Complète les formes" },
+                      { id: "glow", label: "Magic Glow", desc: "Néon lumineux" },
+                      { id: "rainbow", label: "Magic Rainbow", desc: "Arc-en-ciel" },
+                    ] as { id: MagicPenMode; label: string; desc: string }[]
+                  ).map((mp) => (
                     <button
-                      key={c.id}
+                      key={mp.id}
                       type="button"
                       data-hand-target=""
-                      data-action={`color:${c.id}`}
-                      aria-label={c.label}
-                      title={c.label}
+                      data-action={`magicpen:${mp.id}`}
                       onClick={() => {
-                        setPenColor(c.hex);
-                        if (tool === "eraser" || tool === "select") setTool("pen");
+                        setMagicPenMode(mp.id);
+                        setTool("pen");
+                        showToast(`${mp.label} activé`);
                       }}
-                      className={`sc-transition relative w-6 h-6 rounded-full cursor-pointer transition-transform ${
-                        active
-                          ? "scale-125 ring-2 ring-emerald-400 ring-offset-2 ring-offset-[#0F1F38]"
-                          : "hover:scale-110 opacity-90 hover:opacity-100"
-                      }`}
-                      style={{
-                        background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.65) 0%, ${c.hex} 48%, ${c.dark} 100%)`,
-                        boxShadow: active
-                          ? `0 4px 12px ${c.hex}99, inset 0 -2px 4px rgba(0,0,0,0.45)`
-                          : `0 3px 6px rgba(0,0,0,0.5), inset 0 -2px 3px rgba(0,0,0,0.4)`,
-                      }}
-                    />
-                  );
-                })}
-              </div>
-            </aside>
+                      className={`sc-transition flex cursor-pointer flex-col items-start rounded-[14px] px-3 py-1.5 text-left ${magicPenMode === mp.id
+                          ? "ml-gradient-bg"
+                          : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                        }`}
+                    >
+                      <span className="text-xs font-semibold leading-tight">{mp.label}</span>
+                      <span className={`text-[10px] ${magicPenMode === mp.id ? "text-white/80" : "text-[var(--ml-muted)]"}`}>
+                        {mp.desc}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* 3D Crystal Edge Pill to summon Left Dock */}
+              {leftDockHidden && (
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:show-left"
+                  onClick={() => setLeftDockHidden(false)}
+                  title="Afficher la barre gauche (H)"
+                  className="ml-edge-pill ml-animate-pop fixed left-0 top-[156px] z-30 flex h-14 w-9 cursor-pointer items-center justify-center rounded-r-[20px] border-l-0 text-[var(--ml-primary)]"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+              )}
+            </>
           )}
 
           {/* Split View PDF Reader */}
           {splitView && !presentationMode && (
-            <div style={{ width: `${splitRatio}%` }} className="h-full shrink-0 min-w-0 flex flex-col pl-[140px] bg-[var(--sc-surface)] border-r border-[var(--sc-border)]">
-              <div className="bg-[var(--sc-bg)] px-2.5 py-1.5 border-b border-[var(--sc-border)] flex items-center justify-between gap-1.5">
+            <div
+              style={{ width: `${splitRatio}%` }}
+              className={`h-full shrink-0 min-w-0 flex flex-col pt-[84px] pb-[76px] bg-[var(--ml-surface)] border-r border-[var(--ml-border)] ${dockCollapsed ? "pl-[88px]" : "pl-[104px]"
+                }`}
+            >
+              <div className="bg-[var(--ml-bg)] px-2.5 py-1.5 border-b border-[var(--ml-border)] flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--sc-text-meta)]">Mode Double :</span>
+                  <span className="text-xs font-medium text-[var(--ml-muted)]">Mode Double :</span>
                   {([30, 50, 70] as const).map((r) => (
                     <Button key={r} size="sm" variant={splitRatio === r ? "primary" : "secondary"} onClick={() => setSplitRatio(r)}>
                       {r}%
@@ -1000,379 +1285,291 @@ export const MagicBoardPage: React.FC = () => {
           )}
 
           {/* CENTRAL INFINITE KONVA CANVAS */}
-          <div ref={canvasWrapRef} className="flex-1 min-w-0 h-full relative overflow-hidden bg-[#FFFFFF]">
-            <Stage
-              ref={stageRef}
-              width={stageSize.width}
-              height={stageSize.height}
-              scaleX={stageScale}
-              scaleY={stageScale}
-              x={stagePos.x}
-              y={stagePos.y}
-              draggable={tool === "pan"}
-              onDragEnd={(e) => {
-                if (tool === "pan") setStagePos({ x: e.target.x(), y: e.target.y() });
-              }}
-              onMouseDown={handleStageMouseDown}
-              onMouseMove={handleStageMouseMove}
-              onMouseUp={() => isDrawing && setIsDrawing(false)}
-              onTouchStart={handleStageMouseDown}
-              onTouchMove={handleStageMouseMove}
-              onTouchEnd={() => isDrawing && setIsDrawing(false)}
-            >
-              <Layer ref={layerRef}>
-                {gridLines}
-                {currentPage.objects.map((obj) => {
-                  if (obj.kind === "stroke") {
-                    return (
-                      <Line
-                        key={obj.id}
-                        id={obj.id}
-                        points={obj.points}
-                        stroke={obj.color}
-                        strokeWidth={obj.strokeWidth}
-                        opacity={obj.opacity}
-                        dash={obj.dash}
-                        tension={0.4}
-                        lineCap="round"
-                        lineJoin="round"
-                        globalCompositeOperation={obj.tool === "eraser" ? "destination-out" : "source-over"}
-                        onClick={() => tool === "eraser" && commitObjects(currentPage.objects.filter((o) => o.id !== obj.id))}
-                      />
-                    );
-                  }
-                  if (obj.kind === "shape") {
-                    const common = {
-                      id: obj.id,
-                      x: obj.x,
-                      y: obj.y,
-                      rotation: obj.rotation ?? 0,
-                      stroke: obj.stroke,
-                      strokeWidth: obj.strokeWidth,
-                      draggable: tool === "select" && !obj.locked,
-                      onClick: () => setSelectedId(obj.id),
-                      onTap: () => setSelectedId(obj.id),
-                      onDragStart: () => handleObjectDragStart(obj.id),
-                      onDragMove: handleObjectDragMove,
-                      onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => handleObjectDragEnd(obj.id, e),
-                      onTransformEnd: (e: Konva.KonvaEventObject<Event>) => handleObjectTransformEnd(obj, e.target),
-                    };
-                    if (obj.shapeType === "rect") return <Rect key={obj.id} {...common} width={obj.width} height={obj.height} cornerRadius={10} />;
-                    if (obj.shapeType === "circle") return <Circle key={obj.id} {...common} radius={obj.width / 2} />;
-                    if (obj.shapeType === "triangle") return <RegularPolygon key={obj.id} {...common} sides={3} radius={obj.width / 2} />;
-                    return <Arrow key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} fill={obj.stroke} />;
-                  }
-                  if (obj.kind === "text") {
-                    return (
-                      <KonvaText
-                        key={obj.id}
-                        id={obj.id}
-                        x={obj.x}
-                        y={obj.y}
-                        rotation={obj.rotation ?? 0}
-                        text={obj.text}
-                        fontSize={obj.fontSize}
-                        fontFamily={obj.fontFamily ?? "Inter, sans-serif"}
-                        fontStyle={obj.fontStyle}
-                        fill={obj.fill}
-                        draggable={tool === "select"}
-                        onClick={() => setSelectedId(obj.id)}
-                        onTap={() => setSelectedId(obj.id)}
-                        onDragStart={() => handleObjectDragStart(obj.id)}
-                        onDragMove={handleObjectDragMove}
-                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                      />
-                    );
-                  }
-                  if (obj.kind === "sticky") {
-                    return (
-                      <Group
-                        key={obj.id}
-                        id={obj.id}
-                        x={obj.x}
-                        y={obj.y}
-                        rotation={obj.rotation ?? 0}
-                        draggable={tool === "select"}
-                        onClick={() => setSelectedId(obj.id)}
-                        onTap={() => setSelectedId(obj.id)}
-                        onDragStart={() => handleObjectDragStart(obj.id)}
-                        onDragMove={handleObjectDragMove}
-                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                      >
-                        <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={12} shadowBlur={10} shadowOpacity={0.12} />
-                        <KonvaText text={obj.text} x={14} y={14} width={obj.width - 28} fontSize={15} lineHeight={1.35} fill="#0F172A" />
-                      </Group>
-                    );
-                  }
-                  if (obj.kind === "image") {
-                    return (
-                      <CanvasImageNode
-                        key={obj.id}
-                        obj={obj}
-                        draggable={tool === "select"}
-                        onSelect={() => setSelectedId(obj.id)}
-                        onDragStart={() => handleObjectDragStart(obj.id)}
-                        onDragMove={handleObjectDragMove}
-                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                      />
-                    );
-                  }
-                  return null;
-                })}
-                <Transformer
-                  ref={trRef}
-                  rotateEnabled
-                  borderStroke="#059669"
-                  borderStrokeWidth={2}
-                  anchorStroke="#059669"
-                  anchorFill="#FFFFFF"
-                  anchorSize={10}
-                  anchorCornerRadius={3}
-                  boundBoxFunc={(oldBox, newBox) => (newBox.width < 20 || newBox.height < 20 ? oldBox : newBox)}
-                />
-              </Layer>
-            </Stage>
-
-            {/* BARRE CONTEXTUELLE STYLO / POLICE / ÉPAISSEUR */}
-            {!presentationMode && (tool === "pen" || tool === "highlighter" || tool === "text") && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#0A172C]/95 backdrop-blur-xl text-white rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 border border-white/15 shadow-[0_12px_28px_rgba(6,15,30,0.42),inset_0_1px_0_rgba(255,255,255,0.2)]">
-                {(tool === "pen" || tool === "highlighter") && (
-                  <>
-                    <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Épaisseur</span>
-                    <div className="flex items-center gap-1.5">
-                      {[2, 5, 9, 14].map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          data-hand-target=""
-                          onClick={() => setStrokeWidth(w)}
-                          className={`w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer transition-all ${
-                            strokeWidth === w ? "bg-emerald-500 shadow-[0_3px_10px_rgba(16,185,129,0.5)] scale-110" : "bg-white/10 hover:bg-white/20"
-                          }`}
-                          title={`${w}px`}
-                        >
-                          <span className="rounded-full bg-white" style={{ width: Math.min(16, w + 2), height: Math.min(16, w + 2) }} />
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="range"
-                      min={1}
-                      max={24}
-                      value={strokeWidth}
-                      onChange={(e) => setStrokeWidth(Number(e.target.value))}
-                      className="w-20 accent-emerald-400 cursor-pointer"
-                      aria-label="Épaisseur du trait"
-                    />
-                    <span className="text-xs font-mono font-semibold w-8">{strokeWidth}px</span>
-                    {tool === "pen" && (
-                      <>
-                        <span className="h-4 w-px bg-white/20" />
-                        <button
-                          type="button"
-                          data-hand-target=""
-                          onClick={() => setPenDashed((d) => !d)}
-                          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold cursor-pointer ${
-                            penDashed ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          {penDashed ? "Pointillé" : "Plein"}
-                        </button>
-                      </>
-                    )}
-                  </>
-                )}
-
-                {tool === "text" && (
-                  <>
-                    <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Police</span>
-                    <div className="flex items-center gap-1">
-                      {(
-                        [
-                          { label: "Sans", val: "Inter, sans-serif" },
-                          { label: "Serif", val: "Georgia, serif" },
-                          { label: "Mono", val: "monospace" },
-                          { label: "Script", val: "'Comic Sans MS', cursive" },
-                        ] as const
-                      ).map((f) => (
-                        <button
-                          key={f.label}
-                          type="button"
-                          data-hand-target=""
-                          onClick={() => setTextFontFamily(f.val)}
-                          style={{ fontFamily: f.val }}
-                          className={`px-2.5 py-1 rounded-xl text-xs font-semibold cursor-pointer ${
-                            textFontFamily === f.val ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                    <span className="h-4 w-px bg-white/20" />
-                    <div className="flex items-center gap-1">
-                      {[18, 24, 32, 42].map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          data-hand-target=""
-                          onClick={() => setTextFontSize(sz)}
-                          className={`px-2 py-1 rounded-xl text-xs font-semibold cursor-pointer ${
-                            textFontSize === sz ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          {sz}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      data-hand-target=""
-                      onClick={() => setTextBold((b) => !b)}
-                      className={`w-7 h-7 rounded-xl font-bold text-xs cursor-pointer ${
-                        textBold ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
-                      }`}
-                    >
-                      G
-                    </button>
-                    <button
-                      type="button"
-                      data-hand-target=""
-                      onClick={() => setTextItalic((i) => !i)}
-                      className={`w-7 h-7 rounded-xl italic font-serif text-xs cursor-pointer ${
-                        textItalic ? "bg-emerald-500 text-white" : "bg-white/10 text-slate-200 hover:bg-white/20"
-                      }`}
-                    >
-                      I
-                    </button>
-                  </>
-                )}
+          <div ref={canvasWrapRef} className="ml-stage-dots flex-1 min-w-0 h-full relative overflow-hidden">
+            {/* Magic Light Empty State Hero */}
+            {currentPage.objects.length === 0 && !presentationMode && !splitView && !openLibrary && (
+              <div className="pointer-events-none absolute left-1/2 top-[44%] z-10 w-[min(440px,86%)] -translate-x-1/2 -translate-y-1/2 text-center transition-opacity duration-300">
+                <GraduationCap className="mx-auto h-[108px] w-[108px] text-[var(--ml-primary)] opacity-90" strokeWidth={1.2} />
+                <h1 className="my-2 text-[clamp(22px,4vw,32px)] font-extrabold text-[var(--ml-text)]">
+                  Bienvenue dans Smart Classroom{" "}
+                  <em className="not-italic bg-[var(--ml-gradient)] bg-clip-text text-transparent">
+                    Smart Classroom
+                  </em>
+                </h1>
               </div>
             )}
+          <Stage
+            ref={stageRef}
+            width={stageSize.width}
+            height={stageSize.height}
+            scaleX={stageScale}
+            scaleY={stageScale}
+            x={stagePos.x}
+            y={stagePos.y}
+            draggable={tool === "pan"}
+            onDragEnd={(e) => {
+              if (tool === "pan") setStagePos({ x: e.target.x(), y: e.target.y() });
+            }}
+            onMouseDown={handleStageMouseDown}
+            onMouseMove={handleStageMouseMove}
+            onMouseUp={handleStageMouseUp}
+            onTouchStart={handleStageMouseDown}
+            onTouchMove={handleStageMouseMove}
+            onTouchEnd={handleStageMouseUp}
+          >
+            <Layer ref={layerRef}>
+              {gridLines}
+              {currentPage.objects.map((obj) => {
+                if (obj.kind === "stroke") {
+                  const isGlow = obj.magicEffect === "glow";
+                  const isRainbow = obj.magicEffect === "rainbow";
+                  return (
+                    <Line
+                      key={obj.id}
+                      id={obj.id}
+                      points={obj.points}
+                      stroke={isRainbow ? undefined : obj.color}
+                      strokeLinearGradientStartPoint={isRainbow ? { x: obj.points[0] ?? 0, y: obj.points[1] ?? 0 } : undefined}
+                      strokeLinearGradientEndPoint={
+                        isRainbow
+                          ? {
+                            x: obj.points[obj.points.length - 2] ?? 200,
+                            y: obj.points[obj.points.length - 1] ?? 200,
+                          }
+                          : undefined
+                      }
+                      strokeLinearGradientColorStops={
+                        isRainbow
+                          ? [0, "#6d4df2", 0.25, "#3b82f6", 0.5, "#10b981", 0.75, "#f59e0b", 1, "#ec4899"]
+                          : undefined
+                      }
+                      shadowColor={isGlow ? obj.color : undefined}
+                      shadowBlur={isGlow ? 18 : 0}
+                      shadowOpacity={isGlow ? 0.85 : 0}
+                      strokeWidth={obj.strokeWidth}
+                      opacity={obj.opacity}
+                      dash={obj.dash}
+                      tension={0.4}
+                      lineCap="round"
+                      lineJoin="round"
+                      x={obj.x ?? 0}
+                      y={obj.y ?? 0}
+                      rotation={obj.rotation ?? 0}
+                      hitStrokeWidth={18}
+                      draggable={tool === "select" && !obj.locked}
+                      globalCompositeOperation={obj.tool === "eraser" ? "destination-out" : "source-over"}
+                      onMouseDown={() => {
+                        if (tool === "select") setSelectedId(obj.id);
+                      }}
+                      onTouchStart={() => {
+                        if (tool === "select") setSelectedId(obj.id);
+                      }}
+                      onDblClick={() => {
+                        setTool("select");
+                        setSelectedId(obj.id);
+                      }}
+                      onDblTap={() => {
+                        setTool("select");
+                        setSelectedId(obj.id);
+                      }}
+                      onClick={() => {
+                        if (tool === "eraser") {
+                          commitObjects(currentPage.objects.filter((o) => o.id !== obj.id));
+                        } else if (tool === "select") {
+                          setSelectedId(obj.id);
+                        }
+                      }}
+                      onDragStart={() => handleObjectDragStart(obj.id)}
+                      onDragMove={handleObjectDragMove}
+                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                    />
+                  );
+                }
+                if (obj.kind === "shape") {
+                  const selectObj = () => {
+                    if (tool === "select") setSelectedId(obj.id);
+                  };
+                  const quickSelect = () => {
+                    setTool("select");
+                    setSelectedId(obj.id);
+                  };
+                  const common = {
+                    id: obj.id,
+                    x: obj.x,
+                    y: obj.y,
+                    rotation: obj.rotation ?? 0,
+                    stroke: obj.stroke,
+                    strokeWidth: obj.strokeWidth,
+                    draggable: tool === "select" && !obj.locked,
+                    onMouseDown: selectObj,
+                    onTouchStart: selectObj,
+                    onClick: selectObj,
+                    onTap: selectObj,
+                    onDblClick: quickSelect,
+                    onDblTap: quickSelect,
+                    onDragStart: () => handleObjectDragStart(obj.id),
+                    onDragMove: handleObjectDragMove,
+                    onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => handleObjectDragEnd(obj.id, e),
+                    onTransformEnd: (e: Konva.KonvaEventObject<Event>) => handleObjectTransformEnd(obj, e.target),
+                  };
+                  if (obj.shapeType === "rect") return <Rect key={obj.id} {...common} width={obj.width} height={obj.height} cornerRadius={10} />;
+                  if (obj.shapeType === "circle") return <Circle key={obj.id} {...common} radius={obj.width / 2} />;
+                  if (obj.shapeType === "triangle") return <RegularPolygon key={obj.id} {...common} sides={3} radius={obj.width / 2} />;
+                  if (obj.shapeType === "line") return <Line key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} lineCap="round" />;
+                  return <Arrow key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} fill={obj.stroke} />;
+                }
+                if (obj.kind === "text") {
+                  const selectObj = () => {
+                    if (tool === "select") setSelectedId(obj.id);
+                  };
+                  const quickSelect = () => {
+                    setTool("select");
+                    setSelectedId(obj.id);
+                  };
+                  return (
+                    <KonvaText
+                      key={obj.id}
+                      id={obj.id}
+                      x={obj.x}
+                      y={obj.y}
+                      rotation={obj.rotation ?? 0}
+                      text={obj.text}
+                      fontSize={obj.fontSize}
+                      fontFamily={obj.fontFamily ?? "Inter, sans-serif"}
+                      fontStyle={obj.fontStyle}
+                      fill={obj.fill}
+                      draggable={tool === "select"}
+                      onMouseDown={selectObj}
+                      onTouchStart={selectObj}
+                      onClick={selectObj}
+                      onTap={selectObj}
+                      onDblClick={quickSelect}
+                      onDblTap={quickSelect}
+                      onDragStart={() => handleObjectDragStart(obj.id)}
+                      onDragMove={handleObjectDragMove}
+                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                    />
+                  );
+                }
+                if (obj.kind === "sticky") {
+                  const selectObj = () => {
+                    if (tool === "select") setSelectedId(obj.id);
+                  };
+                  const quickSelect = () => {
+                    setTool("select");
+                    setSelectedId(obj.id);
+                  };
+                  return (
+                    <Group
+                      key={obj.id}
+                      id={obj.id}
+                      x={obj.x}
+                      y={obj.y}
+                      rotation={obj.rotation ?? 0}
+                      draggable={tool === "select"}
+                      onMouseDown={selectObj}
+                      onTouchStart={selectObj}
+                      onClick={selectObj}
+                      onTap={selectObj}
+                      onDblClick={quickSelect}
+                      onDblTap={quickSelect}
+                      onDragStart={() => handleObjectDragStart(obj.id)}
+                      onDragMove={handleObjectDragMove}
+                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                    >
+                      <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={12} shadowBlur={10} shadowOpacity={0.12} />
+                      <KonvaText text={obj.text} x={14} y={14} width={obj.width - 28} fontSize={15} lineHeight={1.35} fill="#0F172A" />
+                    </Group>
+                  );
+                }
+                if (obj.kind === "image") {
+                  return (
+                    <CanvasImageNode
+                      key={obj.id}
+                      obj={obj}
+                      draggable={tool === "select"}
+                      onSelect={() => {
+                        if (tool === "select") setSelectedId(obj.id);
+                      }}
+                      onDblSelect={() => {
+                        setTool("select");
+                        setSelectedId(obj.id);
+                      }}
+                      onImageLoaded={() => setImageLoadTick((t) => t + 1)}
+                      onDragStart={() => handleObjectDragStart(obj.id)}
+                      onDragMove={handleObjectDragMove}
+                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                    />
+                  );
+                }
+                return null;
+              })}
+              <Transformer
+                ref={trRef}
+                rotateEnabled
+                keepRatio={false}
+                padding={6}
+                onTransform={updateSelectedScreenPos}
+                borderStroke="#6d4df2"
+                borderStrokeWidth={2}
+                anchorStroke="#6d4df2"
+                anchorFill="#FFFFFF"
+                anchorSize={10}
+                anchorCornerRadius={3}
+                boundBoxFunc={(oldBox, newBox) => (newBox.width < 20 || newBox.height < 20 ? oldBox : newBox)}
+              />
+            </Layer>
+          </Stage>
 
-            {/* ZONE CORBEILLE FLOTTANTE 3D (glisser-déposer ou clic pour supprimer l'élément sélectionné) */}
-            {!presentationMode && (selectedId || isDraggingObj) && (
+          {/* BOUTON SUPPRIMER 3D FLOTTANT QUI SUIT L'ÉLÉMENT SÉLECTIONNÉ */}
+          {!presentationMode && (selectedId || isDraggingObj) && (
+            <button
+              ref={trashRef}
+              type="button"
+              data-hand-target=""
+              data-action="canvas:trash"
+              aria-label="Supprimer l'élément sélectionné"
+              onClick={() => {
+                if (!selectedId) return;
+                commitObjects(currentPage.objects.filter((o) => o.id !== selectedId));
+                setSelectedId(null);
+                setSelectedScreenPos(null);
+                showToast("Élément supprimé");
+              }}
+              style={{
+                transform: selectedScreenPos
+                  ? `translate3d(${selectedScreenPos.x}px, ${selectedScreenPos.y}px, 0) translateX(-50%) ${trashHover ? "scale(1.18)" : isDraggingObj ? "scale(1.06)" : "scale(1)"
+                  }`
+                  : "translate3d(calc(100vw - 170px), calc(100vh - 120px), 0)",
+                transition: isDraggingObj
+                  ? "box-shadow 180ms ease, filter 180ms ease"
+                  : "transform 340ms var(--ease-spring), box-shadow 220ms ease",
+                boxShadow: trashHover
+                  ? "0 14px 32px rgba(225, 29, 72, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.45)"
+                  : "0 12px 28px rgba(225, 29, 72, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.4)",
+              }}
+              className={`fixed left-0 top-0 z-40 flex cursor-pointer select-none items-center gap-2 rounded-full border border-white/35 bg-gradient-to-br from-rose-500 via-red-500 to-rose-700 px-4 py-2.5 text-xs font-bold text-white backdrop-blur-md ${trashHover ? "animate-pulse" : "hover:brightness-110"
+                }`}
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>{isDraggingObj ? "Relâcher ici" : "Supprimer"}</span>
+            </button>
+          )}
+
+        </div>
+
+        {/* ==================== MAGIC LIGHT BOTTOM CAPSULE, CHIPS & MAGIC ORB ==================== */}
+        {!presentationMode && (
+          <>
+            {/* PageChip (bottom-left) */}
+            <div className="ml-surface fixed bottom-4 left-4 z-30 flex items-center gap-1.5 rounded-[22px] px-2.5 py-1.5">
               <button
-                ref={trashRef}
                 type="button"
                 data-hand-target=""
-                data-action="canvas:trash"
-                aria-label="Supprimer l'élément sélectionné"
-                onClick={() => {
-                  if (!selectedId) return;
-                  commitObjects(currentPage.objects.filter((o) => o.id !== selectedId));
-                  setSelectedId(null);
-                  showToast("Élément supprimé");
-                }}
-                className={`sc-transition absolute bottom-20 right-28 z-40 flex items-center gap-2 px-4 py-3 rounded-2xl border-t border-white/30 text-white font-semibold text-xs cursor-pointer select-none ${
-                  trashHover
-                    ? "bg-gradient-to-b from-red-500 to-rose-700 scale-125 shadow-[0_8px_0_#881337,0_18px_36px_rgba(225,29,72,0.55)] animate-pulse"
-                    : "bg-gradient-to-b from-rose-500 to-red-700 shadow-[0_6px_0_#881337,0_12px_24px_rgba(225,29,72,0.38)] hover:scale-105"
-                }`}
-              >
-                <Trash2 className="w-5 h-5" />
-                <span>{isDraggingObj ? "Déposer ici pour supprimer" : "Supprimer"}</span>
-              </button>
-            )}
-
-            {/* RIGHT 3D FLOATING DOCK (4 Icônes 3D WOW) */}
-            {!presentationMode && (
-              <aside
-                aria-label="Outils pédagogiques flottants"
-                className="absolute right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-3 p-2 rounded-3xl bg-[#0B192E]/20 backdrop-blur-md border border-white/25 shadow-[0_16px_38px_rgba(6,15,30,0.28)] sc-action-group"
-              >
-                {(
-                  [
-                    {
-                      id: "ai",
-                      label: "Assistant IA",
-                      icon: <Sparkles className="w-5 h-5" />,
-                      active: openAi,
-                      glow: "bg-emerald-400/25 text-emerald-300",
-                      accent: "from-emerald-400 via-emerald-600 to-teal-800 shadow-[0_6px_0_#064e3b,0_14px_24px_rgba(5,150,105,0.48)]",
-                      onClick: () => setOpenAi(!openAi),
-                      actionId: "right3d:ai",
-                    },
-                    {
-                      id: "qr",
-                      label: "Présences",
-                      icon: <QrCode className="w-5 h-5" />,
-                      active: openAttendance,
-                      glow: "bg-sky-400/25 text-sky-300",
-                      accent: "from-sky-400 via-blue-600 to-indigo-800 shadow-[0_6px_0_#1e3a8a,0_14px_24px_rgba(37,99,235,0.48)]",
-                      onClick: () => setOpenAttendance(!openAttendance),
-                      actionId: "right3d:qr",
-                    },
-                    {
-                      id: "picker",
-                      label: "Tirage",
-                      icon: <Dices className="w-5 h-5" />,
-                      active: openPicker,
-                      glow: "bg-amber-400/25 text-amber-300",
-                      accent: "from-amber-400 via-orange-500 to-red-700 shadow-[0_6px_0_#9a3412,0_14px_24px_rgba(234,88,12,0.48)]",
-                      onClick: () => setOpenPicker(!openPicker),
-                      actionId: "right3d:picker",
-                    },
-                    {
-                      id: "rec",
-                      label: isRecording ? "REC" : "Enregistrer",
-                      icon: <Video className="w-5 h-5" />,
-                      active: isRecording || Boolean(openRecTimer),
-                      glow: "bg-rose-400/25 text-rose-300",
-                      accent: isRecording
-                        ? "from-red-400 via-red-600 to-rose-800 shadow-[0_6px_0_#881337,0_14px_26px_rgba(225,29,72,0.55)] animate-pulse"
-                        : "from-rose-400 via-rose-600 to-red-800 shadow-[0_6px_0_#881337,0_14px_24px_rgba(225,29,72,0.42)]",
-                      onClick: () => setOpenRecTimer(openRecTimer ? null : "rec"),
-                      actionId: "right3d:rec",
-                    },
-                  ] as const
-                ).map((btn) => (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    data-hand-target=""
-                    data-action={btn.actionId}
-                    aria-label={btn.label}
-                    onClick={btn.onClick}
-                    className={`sc-transition group relative flex flex-col items-center justify-center w-[78px] min-h-[72px] px-2 py-2.5 rounded-2xl border-t border-white/35 text-white cursor-pointer select-none active:translate-y-[4px] active:shadow-none ${
-                      btn.active
-                        ? `bg-gradient-to-b ${btn.accent} -translate-y-0.5`
-                        : "bg-gradient-to-b from-[#1E3860] via-[#132644] to-[#091527] shadow-[0_6px_0_#040A14,0_12px_20px_rgba(9,21,39,0.38)] hover:-translate-y-1 hover:from-[#264778]"
-                    }`}
-                  >
-                    <span className={`w-9 h-9 rounded-xl flex items-center justify-center mb-1 transition-transform duration-150 group-hover:scale-110 ${btn.active ? "bg-white/20 text-white" : btn.glow}`}>
-                      {btn.icon}
-                    </span>
-                    <span className="text-[11px] font-semibold tracking-tight leading-tight text-center">{btn.label}</span>
-                  </button>
-                ))}
-              </aside>
-            )}
-          </div>
-
-          {/* BOTTOM FLOATING 3D GLASS DOCK */}
-          {!presentationMode && (
-            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-gradient-to-b from-[#162C4E]/95 to-[#091527]/95 backdrop-blur-xl text-white rounded-2xl px-3 py-1.5 flex flex-nowrap items-center gap-1 shadow-[0_14px_34px_rgba(6,15,30,0.48),inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/15 max-w-[calc(100%-24px)] overflow-x-auto">
-              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))} aria-label="Zoom -">
-                <ZoomOut className="w-4 h-4" />
-              </Button>
-              <span className="text-xs font-semibold px-1">{Math.round(stageScale * 100)}%</span>
-              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))} aria-label="Zoom +">
-                <ZoomIn className="w-4 h-4" />
-              </Button>
-              <Button size="sm" variant="ghost" className="!text-white hover:!bg-white/10" onClick={() => { setStageScale(1); setStagePos({ x: 0, y: 0 }); }} aria-label="Réinitialiser la vue">
-                <RotateCcw className="w-4 h-4" />
-              </Button>
-
-              <span className="h-5 w-px bg-white/20 mx-1" />
-
-              <Button
-                size="sm"
-                variant="ghost"
-                className="!text-white hover:!bg-white/10"
+                data-action="page:prev"
                 onClick={() => {
                   const next = Math.max(0, pageIdx - 1);
                   setPageIdx(next);
@@ -1380,16 +1577,17 @@ export const MagicBoardPage: React.FC = () => {
                 }}
                 disabled={pageIdx === 0}
                 aria-label="Page précédente"
+                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
               >
-                <ChevronLeft className="w-4 h-4" />
-              </Button>
-              <span className="text-xs font-semibold px-1 tabular-nums">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="px-1 text-xs font-bold tabular-nums text-[var(--ml-text)]">
                 {pageIdx + 1} / {pages.length}
               </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="!text-white hover:!bg-white/10"
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="page:next"
                 onClick={() => {
                   const next = Math.min(pages.length - 1, pageIdx + 1);
                   setPageIdx(next);
@@ -1397,13 +1595,14 @@ export const MagicBoardPage: React.FC = () => {
                 }}
                 disabled={pageIdx === pages.length - 1}
                 aria-label="Page suivante"
+                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
               >
-                <ChevronRight className="w-4 h-4" />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="!text-white hover:!bg-white/10"
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="page:add"
                 onClick={() => {
                   const nextIdx = pages.length;
                   setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
@@ -1411,131 +1610,390 @@ export const MagicBoardPage: React.FC = () => {
                   showToast(`Page ${nextIdx + 1} créée`);
                 }}
                 aria-label="Nouvelle page"
+                title="Nouvelle page"
+                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-primary)] transition hover:bg-[var(--ml-border)]/40"
               >
-                <Plus className="w-4 h-4" />
-              </Button>
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
 
-              <span className="h-5 w-px bg-white/20 mx-1" />
+            {/* BottomCapsule (bottom-center: Documents, Mode Double, Spotlight, Présentation + Masquer 3D) */}
+            <div
+              className={`ml-glass ml-3d-bottom fixed bottom-4 left-1/2 z-30 flex max-w-[calc(100%-32px)] items-center gap-1.5 overflow-x-auto rounded-[30px] p-2 ${bottomBarHidden ? "ml-hidden" : "ml-visible"
+                }`}
+            >
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:documents"
+                onClick={() => setOpenLibrary(!openLibrary)}
+                title="Documents"
+                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${openLibrary ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                  }`}
+              >
+                <FolderOpen className="h-4 w-4" />
+                <span className="hidden sm:inline">Documents</span>
+              </button>
 
-              <Button
-                size="sm"
-                variant={splitView ? "primary" : "ghost"}
-                className="!text-white"
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:split"
                 onClick={() => setSplitView(!splitView)}
-                actionId="dock:split"
+                title="Mode Double"
+                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${splitView ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                  }`}
               >
-                <Columns2 className="w-4 h-4" /> <span className="hidden md:inline">Mode Double</span>
-              </Button>
-              <Button
-                size="sm"
-                variant={spotlightOn ? "primary" : "ghost"}
-                className="!text-white"
-                onClick={() => setSpotlightOn(!spotlightOn)}
-                actionId="dock:spotlight"
-              >
-                <Focus className="w-4 h-4" /> <span className="hidden md:inline">Spotlight</span>
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setPresentationMode(true);
-                  document.documentElement.requestFullscreen?.().catch(() => {});
-                }}
-                actionId="dock:presentation"
-              >
-                <Maximize2 className="w-4 h-4" /> <span className="hidden md:inline">Présentation</span>
-              </Button>
-            </div>
-          )}
-        </div>
+                <Columns2 className="h-4 w-4" />
+                <span className="hidden sm:inline">Mode Double</span>
+              </button>
 
-        {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
-        {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
-          <div className="fixed right-24 top-20 z-40 flex flex-col gap-3 items-end max-h-[82vh] overflow-y-auto pointer-events-none">
-            <div className="pointer-events-auto flex flex-col gap-3 items-end">
-              {openAi && (
-                <AiFloatingPanel
-                  contextTitle={activeDoc ? activeDoc.name : currentPage.title}
-                  boardContext={[
-                    pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
-                    ...currentPage.objects
-                      .filter((o): o is Extract<CanvasObject, { kind: "text" | "sticky" }> => o.kind === "text" || o.kind === "sticky")
-                      .map((o) => o.text),
-                  ]
-                    .filter(Boolean)
-                    .join("\n")}
-                  onClose={() => setOpenAi(false)}
-                  onInsertToBoard={(text) => {
-                    commitObjects([
-                      ...currentPage.objects,
-                      {
-                        id: `ai-${Date.now()}`,
-                        kind: "sticky",
-                        x: 120,
-                        y: 120,
-                        width: 320,
-                        height: 170,
-                        text,
-                        bgColor: "#D1FAE5",
-                      },
-                    ]);
-                    showToast("Inséré sur le tableau");
-                  }}
-                />
-              )}
-              {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
-              {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
-              {openRecTimer && (
-                <RecordingTimerFloatingPanel
-                  initialTab={openRecTimer}
-                  isRecording={isRecording}
-                  recSeconds={recSeconds}
-                  onToggleRecording={toggleRecording}
-                  onClose={() => setOpenRecTimer(null)}
-                />
-              )}
-              {openCameraPanel && (
-                <CameraStatusFloatingPanel onModeChange={handleVisionModeChange} onClose={() => setOpenCameraPanel(false)} />
-              )}
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:spotlight"
+                onClick={() => setSpotlightOn(!spotlightOn)}
+                title="Spotlight"
+                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                  }`}
+              >
+                <Focus className="h-4 w-4" />
+                <span className="hidden sm:inline">Spotlight</span>
+              </button>
+
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:presentation"
+                onClick={() => {
+                  setRadialOpen(false);
+                  setOpenLibrary(false);
+                  setPresentationMode(true);
+                  document.documentElement.requestFullscreen?.().catch(() => { });
+                }}
+                title="Présentation"
+                className="ml-gradient-bg sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold"
+              >
+                <Play className="h-4 w-4" />
+                <span className="hidden sm:inline">Présentation</span>
+              </button>
+
+              <span className="mx-0.5 h-6 w-px bg-[var(--ml-border)]" />
+
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:hide-bottom"
+                onClick={() => setBottomBarHidden(true)}
+                title="Masquer la barre du bas (H)"
+                className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ml-muted)] transition hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-primary)]"
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
             </div>
-          </div>
+
+            {/* 3D Crystal Bottom Pill to summon BottomCapsule */}
+            {bottomBarHidden && (
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="dock:show-bottom"
+                onClick={() => setBottomBarHidden(false)}
+                title="Afficher la barre du bas (H)"
+                className="ml-edge-pill ml-animate-up fixed bottom-0 left-1/2 z-30 flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-t-[20px] border-b-0 px-5 text-xs font-semibold text-[var(--ml-primary)]"
+              >
+                <ChevronUp className="h-4 w-4" />
+                <span>Outils</span>
+              </button>
+            )}
+
+            {/* ZoomChip (bottom-right, next to MagicOrb) */}
+            <div className="ml-surface fixed bottom-4 right-[90px] z-30 hidden items-center gap-1 rounded-[22px] px-2.5 py-1.5 md:flex">
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="zoom:out"
+                onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))}
+                aria-label="Zoom -"
+                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageScale(1);
+                  setStagePos({ x: 0, y: 0 });
+                }}
+                title="Réinitialiser le zoom"
+                className="cursor-pointer px-1.5 text-xs font-bold tabular-nums text-[var(--ml-text)]"
+              >
+                {Math.round(stageScale * 100)}%
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="zoom:in"
+                onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))}
+                aria-label="Zoom +"
+                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </button>
+            </div>
+          </>
         )}
+
+            {/* MagicOrb (3D draggable anywhere on the board; available in Edition & Presentation) */}
+            {!radialOpen && (
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="magic:orb"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  orbDragRef.current = {
+                    px: e.clientX,
+                    py: e.clientY,
+                    ox: orbPos.x,
+                    oy: orbPos.y,
+                    moved: false,
+                  };
+                  setDraggingOrb(true);
+                }}
+                onPointerMove={(e) => {
+                  const st = orbDragRef.current;
+                  if (!st) return;
+                  const dx = e.clientX - st.px;
+                  const dy = e.clientY - st.py;
+                  if (Math.hypot(dx, dy) > 6) st.moved = true;
+                  if (st.moved) {
+                    const vw = window.innerWidth;
+                    const vh = window.innerHeight;
+                    const nx = Math.max(12, Math.min(vw - 72, st.ox + dx));
+                    const ny = Math.max(12, Math.min(vh - 72, st.oy + dy));
+                    setOrbPos({ x: nx, y: ny });
+                  }
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  const st = orbDragRef.current;
+                  orbDragRef.current = null;
+                  setDraggingOrb(false);
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  if (st?.moved) {
+                    try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(orbPos)); } catch { }
+                  } else {
+                    setRadialInitialPanel(null);
+                    setRadialPos({ x: orbPos.x + 30, y: orbPos.y + 30 });
+                    setRadialOpen(true);
+                  }
+                }}
+                style={{
+                  left: `${orbPos.x}px`,
+                  top: `${orbPos.y}px`,
+                  transform: draggingOrb ? "scale(1.14)" : undefined,
+                  transition: draggingOrb
+                    ? "box-shadow 180ms ease"
+                    : "left 300ms var(--ease-spring), top 300ms var(--ease-spring), transform 220ms var(--ease-spring)",
+                }}
+                title="Menu magique (M) · Glisser pour déplacer"
+                className={`ml-orb fixed z-[61] flex h-[60px] w-[60px] items-center justify-center rounded-full text-white ${draggingOrb ? "cursor-grabbing" : "cursor-grab"
+                  }`}
+              >
+                <Wand2 className="h-6 w-6 drop-shadow" />
+              </button>
+            )}
+
+            {/* Radial Magic Menu + ToolPanel */}
+            <RadialMenu
+              open={radialOpen}
+              onClose={() => setRadialOpen(false)}
+              position={radialPos}
+              onMovePosition={(pos) => {
+                setRadialPos(pos);
+                const nextOrb = { x: pos.x - 30, y: pos.y - 30 };
+                setOrbPos(nextOrb);
+                try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(nextOrb)); } catch { }
+              }}
+              activeTool={tool}
+              onSelectTool={(t) => setTool(t)}
+              penColor={penColor}
+              onSelectColor={handleSelectColor}
+              recentColors={recentColors}
+              strokeWidth={strokeWidth}
+              onChangeStrokeWidth={setStrokeWidth}
+              penDashed={penDashed}
+              onChangePenDashed={setPenDashed}
+              textFontFamily={textFontFamily}
+              onChangeTextFontFamily={setTextFontFamily}
+              textFontSize={textFontSize}
+              onChangeTextFontSize={setTextFontSize}
+              textBold={textBold}
+              onToggleTextBold={() => setTextBold((b) => !b)}
+              textItalic={textItalic}
+              onToggleTextItalic={() => setTextItalic((i) => !i)}
+              onTriggerImageUpload={() => fileImgInputRef.current?.click()}
+              onTriggerPdfUpload={() => setSplitView(true)}
+              onAddPostIt={() => setTool("sticky")}
+              onToast={showToast}
+              initialPanel={radialInitialPanel}
+            />
       </div>
 
-      {/* ==================== PRESENTATION MODE OVERLAY CONTROLS ==================== */}
-      {presentationMode && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-[#0F1F38]/95 text-white rounded-2xl px-4 py-2.5 flex items-center gap-3 shadow-2xl sc-action-group">
-          <Button size="lg" variant="ghost" className="!text-white" onClick={() => setPageIdx((i) => Math.max(0, i - 1))} actionId="pres:prev">
-            <ChevronLeft className="w-6 h-6" />
-          </Button>
-          <span className="font-semibold text-base px-2">
-            {pageIdx + 1} / {pages.length}
-          </span>
-          <Button size="lg" variant="ghost" className="!text-white" onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))} actionId="pres:next">
-            <ChevronRight className="w-6 h-6" />
-          </Button>
-          <Button size="lg" variant={spotlightOn ? "primary" : "secondary"} onClick={() => setSpotlightOn(!spotlightOn)} actionId="pres:spotlight">
-            <Focus className="w-5 h-5" /> Spotlight
-          </Button>
-          <Button
-            size="lg"
-            variant="danger"
-            onClick={() => {
-              setPresentationMode(false);
-              if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-            }}
-            actionId="pres:exit"
-          >
-            <Minimize2 className="w-5 h-5" /> Quitter
-          </Button>
+      {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
+      {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
+        <div className="fixed right-4 top-[88px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-180px)] overflow-y-auto pointer-events-none">
+          <div className="pointer-events-auto flex flex-col gap-3 items-end">
+            {openAi && (
+              <AiFloatingPanel
+                contextTitle={activeDoc ? activeDoc.name : currentPage.title}
+                boardContext={[
+                  pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
+                  ...currentPage.objects
+                    .filter((o): o is Extract<CanvasObject, { kind: "text" | "sticky" }> => o.kind === "text" || o.kind === "sticky")
+                    .map((o) => o.text),
+                ]
+                  .filter(Boolean)
+                  .join("\n")}
+                onClose={() => setOpenAi(false)}
+                onInsertToBoard={(text) => {
+                  commitObjects([
+                    ...currentPage.objects,
+                    {
+                      id: `ai-${Date.now()}`,
+                      kind: "sticky",
+                      x: 120,
+                      y: 120,
+                      width: 320,
+                      height: 170,
+                      text,
+                      bgColor: "#D1FAE5",
+                    },
+                  ]);
+                  showToast("Inséré sur le tableau");
+                }}
+              />
+            )}
+            {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
+            {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
+            {openRecTimer && (
+              <RecordingTimerFloatingPanel
+                initialTab={openRecTimer}
+                isRecording={isRecording}
+                recSeconds={recSeconds}
+                onToggleRecording={toggleRecording}
+                onClose={() => setOpenRecTimer(null)}
+              />
+            )}
+            {openCameraPanel && (
+              <CameraStatusFloatingPanel onModeChange={handleVisionModeChange} onClose={() => setOpenCameraPanel(false)} />
+            )}
+          </div>
         </div>
       )}
+    </div>
 
-      {/* Spotlight Overlay */}
-      <SpotlightOverlay active={spotlightOn} x={spotlightPos.x} y={spotlightPos.y} magnifier={spotlightMagnifier} />
+      {/* ==================== PRESENTATION MODE OVERLAY CONTROLS ==================== */ }
+  {
+    presentationMode && (
+      <div
+        className={`pointer-events-none fixed inset-0 z-50 transition-opacity duration-500 ${presIdle ? "opacity-0" : "opacity-100"
+          }`}
+      >
+        {/* Top-left Logo */}
+        <div className="ml-glass pointer-events-auto fixed left-4 top-4 flex items-center gap-2 rounded-[26px] px-3.5 py-2">
+          <GraduationCap className="h-5 w-5 text-[var(--ml-primary)]" />
+          <b className="text-sm font-bold text-[var(--ml-text)]">Smart Classroom</b>
+        </div>
 
-      {/* Text Insert Modal */}
+        {/* Top-center Mode Badge */}
+        <div className="ml-glass pointer-events-auto fixed left-1/2 top-4 hidden -translate-x-1/2 items-center gap-2 rounded-[26px] px-4 py-2 text-xs font-medium text-[var(--ml-muted)] sm:flex">
+          <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
+          <span>Mode Présentation · interface minimale</span>
+        </div>
+
+        {/* Top-right Close */}
+        <button
+          type="button"
+          data-hand-target=""
+          data-action="pres:exit"
+          onClick={() => {
+            setPresentationMode(false);
+            if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+          }}
+          title="Quitter le mode présentation (Échap)"
+          className="ml-glass pointer-events-auto fixed right-4 top-4 flex h-[46px] w-[46px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:scale-105"
+        >
+          <X className="h-5 w-5" />
+        </button>
+
+        {/* Bottom-left Pagination */}
+        <div className="ml-glass pointer-events-auto fixed bottom-4 left-4 flex items-center gap-2 rounded-[26px] px-3 py-1.5 sc-action-group">
+          <button
+            type="button"
+            data-hand-target=""
+            data-action="pres:prev"
+            onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
+            disabled={pageIdx === 0}
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <b className="px-1 text-sm font-bold tabular-nums text-[var(--ml-text)]">
+            {pageIdx + 1} / {pages.length}
+          </b>
+          <button
+            type="button"
+            data-hand-target=""
+            data-action="pres:next"
+            onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))}
+            disabled={pageIdx === pages.length - 1}
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Bottom-center Spotlight + Exit */}
+        <div className="ml-glass pointer-events-auto fixed bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[26px] px-3.5 py-1.5 sc-action-group">
+          <button
+            type="button"
+            data-hand-target=""
+            data-action="pres:spotlight"
+            onClick={() => setSpotlightOn(!spotlightOn)}
+            className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+              }`}
+          >
+            <Focus className="h-4 w-4" /> Spotlight
+          </button>
+          <button
+            type="button"
+            data-hand-target=""
+            data-action="pres:exit-pill"
+            onClick={() => {
+              setPresentationMode(false);
+              if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+            }}
+            className="flex h-9 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-semibold text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+          >
+            <span>Quitter</span>
+            <kbd className="rounded-md border border-[var(--ml-border)] bg-[var(--ml-surface)] px-1.5 py-0.5 text-[10px] font-bold">
+              Échap
+            </kbd>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  {/* Spotlight Overlay */ }
+  <SpotlightOverlay active={spotlightOn} x={spotlightPos.x} y={spotlightPos.y} magnifier={spotlightMagnifier} />
+
+  {/* Text Insert Modal */ }
       <Modal open={textModalOpen} onClose={() => setTextModalOpen(false)} title="Ajouter un texte">
         <form
           onSubmit={(e) => {
@@ -1582,6 +2040,6 @@ export const MagicBoardPage: React.FC = () => {
       />
 
       <Toast message={toast} />
-    </div>
+    </div >
   );
 };

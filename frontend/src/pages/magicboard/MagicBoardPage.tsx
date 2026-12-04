@@ -79,6 +79,9 @@ import { useAppConfig } from "@/contexts/AppProviders";
 import { AiService, CourseService, LibraryService, RecordingService } from "@/services/mock/services";
 import { idbGetKV, idbPutFile, idbSetKV } from "@/services/storage";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
+import { useVoiceWakeWord } from "@/hooks/useVoiceWakeWord";
+import { VoiceStatusIndicator } from "@/components/ai/VoiceStatusIndicator";
+import { estimateNoteHeight, formatMarkdownForBoardNote } from "@/utils/aiStructured";
 
 function rgbToHex([r, g, b]: [number, number, number]): string {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
@@ -215,6 +218,7 @@ export const MagicBoardPage: React.FC = () => {
   // Modals & AI
   const [textModalOpen, setTextModalOpen] = useState(false);
   const [textInput, setTextInput] = useState("");
+  const [editingSticky, setEditingSticky] = useState<{ id: string; text: string; bgColor: string } | null>(null);
   const [renamePageModal, setRenamePageModal] = useState(false);
   const [renamePageVal, setRenamePageVal] = useState("");
   const [deletePageConfirm, setDeletePageConfirm] = useState(false);
@@ -259,7 +263,24 @@ export const MagicBoardPage: React.FC = () => {
   const [magicPenMode, setMagicPenMode] = useState<MagicPenMode>("clean");
   const [recentColors, setRecentColors] = useState<string[]>(["#6d4df2", "#3b82f6", "#ec4899", "#f59e0b", "#10b981"]);
   const [presIdle, setPresIdle] = useState(false);
+  const [wakeGreetingTick, setWakeGreetingTick] = useState(0);
+  const [openSettingsTick, setOpenSettingsTick] = useState(0);
+  const [wakeCommand, setWakeCommand] = useState<{ id: number; text: string } | null>(null);
+  const [dictationText, setDictationText] = useState<{ id: number; text: string } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+
+  const globalVoice = useVoiceWakeWord({
+    autoStart: true,
+    onTranscript: (text) => setDictationText({ id: Date.now(), text }),
+    onWakeDetected: () => {
+      setOpenAi(true);
+      setWakeGreetingTick((t) => t + 1);
+    },
+    onWakeCommand: (command) => {
+      setOpenAi(true);
+      setWakeCommand({ id: Date.now(), text: command });
+    },
+  });
   const recStartRef = useRef<number>(Date.now());
   const recRafRef = useRef<number | null>(null);
 
@@ -791,9 +812,17 @@ export const MagicBoardPage: React.FC = () => {
 
   const runAiAction = async (action: string) => {
     setAiLoading(true);
-    const reply = await AiService.generate(action, aiPrompt || currentPage.title, activeDoc?.name);
-    setAiReply(reply);
-    setAiLoading(false);
+    try {
+      const reply = await AiService.chat(
+        [{ role: "user", content: `Action demandée : ${action}\n\nQuestion / Sujet : ${aiPrompt || currentPage.title}` }],
+        { context: { action, docName: activeDoc?.name } }
+      );
+      setAiReply(reply);
+    } catch (err: any) {
+      setAiReply(err?.message ?? "Erreur IA.");
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const gridLines = useMemo(() => {
@@ -915,6 +944,17 @@ export const MagicBoardPage: React.FC = () => {
                 <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
                 <span className="hidden md:inline">{vision.hasCamera ? "En ligne · Caméra" : `En ligne · ${vision.mode}`}</span>
               </button>
+              <VoiceStatusIndicator
+                wakeState={globalVoice.wakeState}
+                wakeDetail={globalVoice.wakeDetail}
+                voiceOutputEnabled={globalVoice.settings.voiceOutputEnabled}
+                onTogglePause={() => void globalVoice.togglePauseWake()}
+                onToggleMute={globalVoice.toggleMuteOutput}
+                onOpenSettings={() => {
+                  setOpenAi(true);
+                  setOpenSettingsTick((t) => t + 1);
+                }}
+              />
             </div>
 
             {/* Center: SegmentedSwitch (Édition / Présentation) */}
@@ -1456,9 +1496,10 @@ export const MagicBoardPage: React.FC = () => {
                   const selectObj = () => {
                     if (tool === "select") setSelectedId(obj.id);
                   };
-                  const quickSelect = () => {
+                  const openStickyEditor = () => {
                     setTool("select");
                     setSelectedId(obj.id);
+                    setEditingSticky({ id: obj.id, text: obj.text, bgColor: obj.bgColor });
                   };
                   return (
                     <Group
@@ -1466,21 +1507,25 @@ export const MagicBoardPage: React.FC = () => {
                       id={obj.id}
                       x={obj.x}
                       y={obj.y}
+                      clipX={0}
+                      clipY={0}
+                      clipWidth={obj.width}
+                      clipHeight={obj.height}
                       rotation={obj.rotation ?? 0}
                       draggable={tool === "select"}
                       onMouseDown={selectObj}
                       onTouchStart={selectObj}
                       onClick={selectObj}
                       onTap={selectObj}
-                      onDblClick={quickSelect}
-                      onDblTap={quickSelect}
+                      onDblClick={openStickyEditor}
+                      onDblTap={openStickyEditor}
                       onDragStart={() => handleObjectDragStart(obj.id)}
                       onDragMove={handleObjectDragMove}
                       onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
                       onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
                     >
-                      <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={12} shadowBlur={10} shadowOpacity={0.12} />
-                      <KonvaText text={obj.text} x={14} y={14} width={obj.width - 28} fontSize={15} lineHeight={1.35} fill="#0F172A" />
+                      <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={14} shadowBlur={12} shadowOpacity={0.14} />
+                      <KonvaText text={obj.text} x={16} y={16} width={obj.width - 32} fontSize={15} lineHeight={1.4} fill="#0F172A" />
                     </Group>
                   );
                 }
@@ -1846,11 +1891,35 @@ export const MagicBoardPage: React.FC = () => {
 
       {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
       {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
-        <div className="fixed right-4 top-[88px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-180px)] overflow-y-auto pointer-events-none">
+        <div className="fixed right-4 top-[84px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-105px)] overflow-y-auto pointer-events-none">
           <div className="pointer-events-auto flex flex-col gap-3 items-end">
             {openAi && (
               <AiFloatingPanel
                 contextTitle={activeDoc ? activeDoc.name : currentPage.title}
+                wakeGreetingTick={wakeGreetingTick}
+                openSettingsTick={openSettingsTick}
+                wakeCommand={wakeCommand}
+                externalVoice={{
+                  supported: globalVoice.supported,
+                  dictating: globalVoice.dictating,
+                  speaking: globalVoice.speaking,
+                  wakeEnabled: globalVoice.wakeEnabled,
+                  wakeAwake: globalVoice.wakeAwake,
+                  wakeState: globalVoice.wakeState,
+                  wakeDetail: globalVoice.wakeDetail,
+                  lastHeard: globalVoice.lastHeard,
+                  voiceStatus: globalVoice.voiceStatus,
+                  settings: globalVoice.settings,
+                  updateSettings: globalVoice.updateSettings,
+                  restartEngine: globalVoice.restartEngine,
+                  togglePauseWake: globalVoice.togglePauseWake,
+                  startDictation: globalVoice.startDictation,
+                  toggleWakeMode: globalVoice.toggleWakeMode,
+                  speakGreeting: globalVoice.speakGreeting,
+                  stopSpeaking: globalVoice.stopSpeaking,
+                  toggleMuteOutput: globalVoice.toggleMuteOutput,
+                  dictationText,
+                }}
                 boardContext={[
                   pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
                   ...currentPage.objects
@@ -1860,21 +1929,62 @@ export const MagicBoardPage: React.FC = () => {
                   .filter(Boolean)
                   .join("\n")}
                 onClose={() => setOpenAi(false)}
-                onInsertToBoard={(text) => {
+                onInsertToBoard={(text, bgColor) => {
+                  const cleanText = formatMarkdownForBoardNote(text);
+                  const noteWidth = 420;
+                  const noteHeight = estimateNoteHeight(cleanText, noteWidth);
+                  const noteId = `ai-${Date.now()}`;
                   commitObjects([
                     ...currentPage.objects,
                     {
-                      id: `ai-${Date.now()}`,
+                      id: noteId,
                       kind: "sticky",
-                      x: 120,
+                      x: 140,
                       y: 120,
-                      width: 320,
-                      height: 170,
-                      text,
-                      bgColor: "#D1FAE5",
+                      width: noteWidth,
+                      height: noteHeight,
+                      text: cleanText,
+                      bgColor: bgColor ?? "#EEF2FF",
                     },
                   ]);
-                  showToast("Inséré sur le tableau");
+                  setTool("select");
+                  setSelectedId(noteId);
+                  showToast("Note de cours insérée (double-clic pour modifier)");
+                }}
+                onInsertMindMap={(map) => {
+                  const baseId = Date.now();
+                  const centerX = 480;
+                  const centerY = 160;
+                  const nodes: CanvasObject[] = [
+                    {
+                      id: `mm-root-${baseId}`,
+                      kind: "sticky",
+                      x: centerX,
+                      y: centerY,
+                      width: 240,
+                      height: 110,
+                      text: map.root,
+                      bgColor: "#DDD6FE",
+                    },
+                  ];
+                  const palette = ["#DBEAFE", "#D1FAE5", "#FEF3C7", "#FCE7F3", "#E0E7FF"];
+                  map.branches.forEach((b, idx) => {
+                    const bx = 120 + idx * 270;
+                    const by = 340;
+                    const branchText = [b.label, ...b.children.map((c) => `• ${c}`)].join("\n");
+                    nodes.push({
+                      id: `mm-b-${baseId}-${idx}`,
+                      kind: "sticky",
+                      x: bx,
+                      y: by,
+                      width: 240,
+                      height: 150,
+                      text: branchText,
+                      bgColor: palette[idx % palette.length],
+                    });
+                  });
+                  commitObjects([...currentPage.objects, ...nodes]);
+                  showToast(`Carte mentale ajoutée (${map.branches.length} branches)`);
                 }}
               />
             )}
@@ -2025,6 +2135,73 @@ export const MagicBoardPage: React.FC = () => {
             <Button type="submit" variant="primary">Insérer</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={Boolean(editingSticky)} onClose={() => setEditingSticky(null)} title="Modifier la note de cours">
+        {editingSticky && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const nextText = editingSticky.text.trim();
+              if (!nextText) {
+                setEditingSticky(null);
+                return;
+              }
+              commitObjects(
+                currentPage.objects.map((o) =>
+                  o.id === editingSticky.id && o.kind === "sticky"
+                    ? {
+                        ...o,
+                        text: nextText,
+                        bgColor: editingSticky.bgColor,
+                        height: Math.max(o.height, estimateNoteHeight(nextText, o.width)),
+                      }
+                    : o
+                )
+              );
+              setEditingSticky(null);
+              showToast("Note de cours mise à jour");
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-[var(--sc-text-secondary)]">Couleur de fond</label>
+              <div className="flex items-center gap-2">
+                {["#EEF2FF", "#D1FAE5", "#FEF3C7", "#DBEAFE", "#FCE7F3"].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    data-hand-target=""
+                    onClick={() => setEditingSticky((prev) => (prev ? { ...prev, bgColor: hex } : prev))}
+                    className={`w-8 h-8 rounded-xl border-2 cursor-pointer ${
+                      editingSticky.bgColor === hex ? "border-[var(--sc-accent)] scale-105" : "border-black/15"
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    aria-label={`Couleur ${hex}`}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-[var(--sc-text-secondary)]">Contenu de la note</label>
+              <textarea
+                rows={7}
+                value={editingSticky.text}
+                onChange={(e) => setEditingSticky((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
+                className="w-full rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)] p-3 text-sm text-[var(--sc-text)] focus:outline-none focus:border-[var(--sc-accent)]"
+                autoFocus
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setEditingSticky(null)}>
+                Annuler
+              </Button>
+              <Button type="submit" variant="primary">
+                Enregistrer
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       <ConfirmDialog

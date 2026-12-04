@@ -38,6 +38,15 @@ function serveFrozenVisionAssets(): Plugin {
         next();
       });
     },
+    async load(id) {
+      const cleanId = id.split("?")[0];
+      if (cleanId.endsWith("vision_bundle.mjs")) {
+        const raw = await fs.promises.readFile(cleanId, "utf-8");
+        return raw
+          .replace(/\/\/#\s*sourceMappingURL=.*$/gm, "")
+          .replace(/\bimport\(/g, "import(/* @vite-ignore */ ");
+      }
+    },
   };
 }
 

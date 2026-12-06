@@ -52,6 +52,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Live class: forward the WebSocket to the local classroom server (server/index.js).
+    proxy: {
+      "/live": { target: "ws://localhost:8080", ws: true },
+    },
     fs: {
       allow: [path.resolve(__dirname, "..")],
     },

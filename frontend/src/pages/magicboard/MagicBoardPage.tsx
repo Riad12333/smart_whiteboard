@@ -87,6 +87,17 @@ function rgbToHex([r, g, b]: [number, number, number]): string {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 
+function isTwoFingerVGesture(lms: number[][] | null): boolean {
+  if (!lms || lms.length !== 21) return false;
+  const wrist = lms[0];
+  const d = (idx: number) => Math.hypot(lms[idx][0] - wrist[0], lms[idx][1] - wrist[1]);
+  const indexExtended = d(8) > d(6) * 1.08;
+  const middleExtended = d(12) > d(10) * 1.08;
+  const ringFolded = d(16) < d(14);
+  const pinkyFolded = d(20) < d(18);
+  return indexExtended && middleExtended && ringFolded && pinkyFolded;
+}
+
 const PEN_COLORS = [
   { id: "BLACK", label: "Noir", hex: rgbToHex(VISION_SAFE_PALETTE.BLACK), dark: "#020617" },
   { id: "BLUE", label: "Bleu", hex: rgbToHex(VISION_SAFE_PALETTE.BLUE), dark: "#1E3A8A" },
@@ -216,6 +227,8 @@ export const MagicBoardPage: React.FC = () => {
   const remotePanLastRef = useRef<{ x: number; y: number } | null>(null);
   const remoteActionStateRef = useRef<"idle" | "armed" | "drawing">("idle");
   const prevPinchRef = useRef(false);
+  const vGestureStartRef = useRef<number | null>(null);
+  const vGestureTriggeredRef = useRef(false);
 
   // Modals & AI
   const [textModalOpen, setTextModalOpen] = useState(false);
@@ -575,6 +588,30 @@ export const MagicBoardPage: React.FC = () => {
   useEffect(() => {
     const unsubSnap = visionBridge.subscribe((snap) => {
       setVision(snap);
+
+      // Two-finger "V" gesture (400 ms hold) in HAND_ML mode toggles Eraser <-> Pen
+      const vActive =
+        snap.mode === "HAND_ML" &&
+        snap.pointer.detected &&
+        !snap.pointer.pinching &&
+        !radialOpen &&
+        isTwoFingerVGesture(snap.pointer.landmarks);
+      if (vActive) {
+        const nowTs = performance.now();
+        if (vGestureStartRef.current === null) {
+          vGestureStartRef.current = nowTs;
+        } else if (!vGestureTriggeredRef.current && nowTs - vGestureStartRef.current >= 400) {
+          vGestureTriggeredRef.current = true;
+          setTool((prev) => {
+            const next = prev === "eraser" ? "pen" : "eraser";
+            showToast(next === "eraser" ? "Gomme activée (geste ✌️)" : "Stylo activé (geste ✌️)");
+            return next;
+          });
+        }
+      } else {
+        vGestureStartRef.current = null;
+        vGestureTriggeredRef.current = false;
+      }
 
       // MagicOrb is intentionally fixed in place. Pinch the centre button to close it.
       if (radialOpen && snap.mode === "HAND_ML" && snap.pointer.pinching &&

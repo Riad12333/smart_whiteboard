@@ -1,0 +1,13 @@
+{
+  "name": "smart-classroom-live-server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Local classroom relay: serves the web app and syncs teacher/student live sessions over WebSocket",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

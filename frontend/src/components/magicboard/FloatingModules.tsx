@@ -31,8 +31,20 @@ import {
 } from "lucide-react";
 import { Button, Input, StatusBadge } from "@/components/ui/DesignSystem";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
-import { AiProvider, AiService, CourseService, LibraryService, RecordingService, StudentService } from "@/services/mock/services";
-import { Course, LibraryDocument, RecordingItem, Student } from "@/services/mock/types";
+import {
+  AiProvider,
+  AiService,
+  CourseService,
+  LibraryService,
+  RecordingService,
+  StudentService,
+} from "@/services/mock/services";
+import {
+  Course,
+  LibraryDocument,
+  RecordingItem,
+  Student,
+} from "@/services/mock/types";
 import { idbDeleteFile, idbGetFile } from "@/services/storage";
 import { parseStudentsFile } from "@/utils/studentImport";
 import {
@@ -42,7 +54,11 @@ import {
   getSlotSecondsRemaining,
   getTimeSlot,
 } from "@/utils/attendanceCrypto";
-import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
+import {
+  visionBridge,
+  VisionMode,
+  VisionSnapshot,
+} from "@/services/visionBridge";
 
 /* ==================== 1. Bibliothèque de cours ==================== */
 const cleanCourseTitle = (filename: string) =>
@@ -59,11 +75,15 @@ export const LibraryFloatingPanel: React.FC<{
 }> = ({ onClose, onOpenDocument, onToast }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const didSyncRef = useRef(false);
-  const [docs, setDocs] = useState<LibraryDocument[]>(() => LibraryService.list());
+  const [docs, setDocs] = useState<LibraryDocument[]>(() =>
+    LibraryService.list(),
+  );
   const [courses, setCourses] = useState<Course[]>(() => CourseService.list());
   const [search, setSearch] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => CourseService.list()[0]?.id ?? "");
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(
+    () => CourseService.list()[0]?.id ?? "",
+  );
 
   // Nettoyage des doublons éventuels et rattachement unique à l'ouverture
   useEffect(() => {
@@ -93,12 +113,16 @@ export const LibraryFloatingPanel: React.FC<{
 
     // Rattacher une seule fois les PDF/PPTX orphelins à un cours unique
     const unlinkedCourseDocs = currentDocs.filter(
-      (d) => (d.type === "pdf" || d.type === "pptx") && (!d.courseId || !currentCourses.some((c) => c.id === d.courseId))
+      (d) =>
+        (d.type === "pdf" || d.type === "pptx") &&
+        (!d.courseId || !currentCourses.some((c) => c.id === d.courseId)),
     );
     if (unlinkedCourseDocs.length > 0) {
       for (const d of unlinkedCourseDocs) {
         const title = cleanCourseTitle(d.name);
-        let existing = currentCourses.find((c) => c.name.trim().toLowerCase() === title.toLowerCase());
+        let existing = currentCourses.find(
+          (c) => c.name.trim().toLowerCase() === title.toLowerCase(),
+        );
         if (!existing) {
           existing = CourseService.create({
             name: title,
@@ -110,7 +134,10 @@ export const LibraryFloatingPanel: React.FC<{
         CourseService.update(existing.id, {
           documentIds: Array.from(new Set([...existing.documentIds, d.id])),
         });
-        LibraryService.update(d.id, { courseId: existing.id, folder: "Mes cours" });
+        LibraryService.update(d.id, {
+          courseId: existing.id,
+          folder: "Mes cours",
+        });
       }
     }
 
@@ -137,7 +164,9 @@ export const LibraryFloatingPanel: React.FC<{
       let targetCourseId = selectedCourseId || undefined;
       if (isCourseDoc && !targetCourseId) {
         const title = cleanCourseTitle(f.name);
-        const existing = CourseService.list().find((c) => c.name.trim().toLowerCase() === title.toLowerCase());
+        const existing = CourseService.list().find(
+          (c) => c.name.trim().toLowerCase() === title.toLowerCase(),
+        );
         const target =
           existing ??
           CourseService.create({
@@ -150,12 +179,20 @@ export const LibraryFloatingPanel: React.FC<{
         courseCount++;
       }
 
-      const imported = await LibraryService.importFile(f, isCourseDoc ? "Mes cours" : "Images", targetCourseId);
+      const imported = await LibraryService.importFile(
+        f,
+        isCourseDoc ? "Mes cours" : "Images",
+        targetCourseId,
+      );
       if (targetCourseId) {
-        const target = CourseService.list().find((c) => c.id === targetCourseId);
+        const target = CourseService.list().find(
+          (c) => c.id === targetCourseId,
+        );
         if (target) {
           CourseService.update(targetCourseId, {
-            documentIds: Array.from(new Set([...target.documentIds, imported.id])),
+            documentIds: Array.from(
+              new Set([...target.documentIds, imported.id]),
+            ),
           });
         }
       }
@@ -166,12 +203,14 @@ export const LibraryFloatingPanel: React.FC<{
     onToast(
       courseCount > 0
         ? `${files.length} fichier(s) enregistré(s) dans Mes cours`
-        : `${files.length} document(s) importé(s)`
+        : `${files.length} document(s) importé(s)`,
     );
   };
 
   const handleDeleteCourse = async (courseId: string) => {
-    const linkedDocs = LibraryService.list().filter((d) => d.courseId === courseId);
+    const linkedDocs = LibraryService.list().filter(
+      (d) => d.courseId === courseId,
+    );
     for (const d of linkedDocs) {
       await LibraryService.remove(d.id);
     }
@@ -184,7 +223,9 @@ export const LibraryFloatingPanel: React.FC<{
   const handleDeleteAllCourses = async () => {
     const allCourses = CourseService.list();
     for (const c of allCourses) {
-      const linkedDocs = LibraryService.list().filter((d) => d.courseId === c.id);
+      const linkedDocs = LibraryService.list().filter(
+        (d) => d.courseId === c.id,
+      );
       for (const d of linkedDocs) {
         await LibraryService.remove(d.id);
       }
@@ -206,10 +247,15 @@ export const LibraryFloatingPanel: React.FC<{
     () =>
       courses.filter((c) => {
         if (!q) return true;
-        const courseDocs = docs.filter((d) => d.courseId === c.id || c.documentIds.includes(d.id));
-        return c.name.toLowerCase().includes(q) || courseDocs.some((d) => d.name.toLowerCase().includes(q));
+        const courseDocs = docs.filter(
+          (d) => d.courseId === c.id || c.documentIds.includes(d.id),
+        );
+        return (
+          c.name.toLowerCase().includes(q) ||
+          courseDocs.some((d) => d.name.toLowerCase().includes(q))
+        );
       }),
-    [courses, docs, q]
+    [courses, docs, q],
   );
 
   const resourceDocs = useMemo(
@@ -217,9 +263,9 @@ export const LibraryFloatingPanel: React.FC<{
       docs.filter(
         (d) =>
           (d.type === "image" || !d.courseId) &&
-          (!q || d.name.toLowerCase().includes(q))
+          (!q || d.name.toLowerCase().includes(q)),
       ),
-    [docs, q]
+    [docs, q],
   );
 
   return (
@@ -295,7 +341,12 @@ export const LibraryFloatingPanel: React.FC<{
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              <Button size="sm" variant="primary" className="!h-7 !px-2 text-[11px]" onClick={() => fileRef.current?.click()}>
+              <Button
+                size="sm"
+                variant="primary"
+                className="!h-7 !px-2 text-[11px]"
+                onClick={() => fileRef.current?.click()}
+              >
                 <Upload className="w-3 h-3" /> Importer
               </Button>
             </div>
@@ -303,12 +354,15 @@ export const LibraryFloatingPanel: React.FC<{
 
           {filteredCourses.length === 0 ? (
             <p className="text-[11px] text-[var(--sc-text-meta)] py-2 text-center">
-              Importez un PDF pour l&apos;enregistrer automatiquement dans Mes cours.
+              Importez un PDF pour l&apos;enregistrer automatiquement dans Mes
+              cours.
             </p>
           ) : (
             <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
               {filteredCourses.map((c) => {
-                const courseDocs = docs.filter((d) => d.courseId === c.id || c.documentIds.includes(d.id));
+                const courseDocs = docs.filter(
+                  (d) => d.courseId === c.id || c.documentIds.includes(d.id),
+                );
                 const isSelected = selectedCourseId === c.id;
                 return (
                   <div
@@ -325,12 +379,15 @@ export const LibraryFloatingPanel: React.FC<{
                         data-hand-target=""
                         onClick={() => {
                           setSelectedCourseId(isSelected ? "" : c.id);
-                          if (courseDocs.length === 1) onOpenDocument(courseDocs[0].id);
+                          if (courseDocs.length === 1)
+                            onOpenDocument(courseDocs[0].id);
                         }}
                         className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer px-1 py-0.5"
                       >
                         <BookOpen className="w-3.5 h-3.5 text-[var(--sc-accent)] shrink-0" />
-                        <span className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">{c.name}</span>
+                        <span className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">
+                          {c.name}
+                        </span>
                         <span className="ml-auto text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--sc-bg)] text-[var(--sc-text-meta)] shrink-0">
                           {courseDocs.length}
                         </span>
@@ -358,9 +415,13 @@ export const LibraryFloatingPanel: React.FC<{
                           >
                             <span className="flex items-center gap-1.5 min-w-0">
                               <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                              <span className="text-xs truncate text-[var(--sc-text-primary)]">{d.name}</span>
+                              <span className="text-xs truncate text-[var(--sc-text-primary)]">
+                                {d.name}
+                              </span>
                             </span>
-                            <span className="text-[10px] font-semibold text-[var(--sc-accent)] shrink-0">Ouvrir</span>
+                            <span className="text-[10px] font-semibold text-[var(--sc-accent)] shrink-0">
+                              Ouvrir
+                            </span>
                           </button>
                         ))}
                       </div>
@@ -398,7 +459,9 @@ export const LibraryFloatingPanel: React.FC<{
                     )}
                     <span className="truncate">{d.name}</span>
                   </span>
-                  <span className="text-[10px] text-[var(--sc-text-meta)] uppercase shrink-0">{d.type}</span>
+                  <span className="text-[10px] text-[var(--sc-text-meta)] uppercase shrink-0">
+                    {d.type}
+                  </span>
                 </Button>
                 <button
                   type="button"
@@ -429,8 +492,12 @@ export const AttendanceFloatingPanel: React.FC<{
   onClose: () => void;
   onToast: (msg: string) => void;
 }> = ({ onClose, onToast }) => {
-  const [sessionId] = useState(() => `S${Date.now().toString(36).slice(-5).toUpperCase()}`);
-  const [secret, setSecret] = useState(() => Math.random().toString(36).slice(2, 10).toUpperCase());
+  const [sessionId] = useState(
+    () => `S${Date.now().toString(36).slice(-5).toUpperCase()}`,
+  );
+  const [secret, setSecret] = useState(() =>
+    Math.random().toString(36).slice(2, 10).toUpperCase(),
+  );
   const [slot, setSlot] = useState(() => getTimeSlot());
   const [slotSec, setSlotSec] = useState(() => getSlotSecondsRemaining());
   const [qrUrl, setQrUrl] = useState("");
@@ -492,16 +559,23 @@ export const AttendanceFloatingPanel: React.FC<{
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setGeoLock(`${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`);
+        setGeoLock(
+          `${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`,
+        );
         onToast("Rayon GPS salle activé (120m)");
       },
-      () => onToast("Autorisation GPS refusée")
+      () => onToast("Autorisation GPS refusée"),
     );
   };
 
   const exportCsv = () => {
-    const rows = ["Matricule,Nom,Heure", ...presentList.map((p) => `${p.matricule},"${p.fullName}",${p.time}`)];
-    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    const rows = [
+      "Matricule,Nom,Heure",
+      ...presentList.map((p) => `${p.matricule},"${p.fullName}",${p.time}`),
+    ];
+    const blob = new Blob([rows.join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -521,18 +595,27 @@ export const AttendanceFloatingPanel: React.FC<{
       <div className="space-y-3">
         <div className="flex items-center gap-3.5">
           {qrUrl && (
-            <img src={qrUrl} alt="QR Code Présence" className="w-32 h-32 rounded-xl border border-[var(--sc-border)] bg-white p-1 shrink-0" />
+            <img
+              src={qrUrl}
+              alt="QR Code Présence"
+              className="w-32 h-32 rounded-xl border border-[var(--sc-border)] bg-white p-1 shrink-0"
+            />
           )}
           <div className="flex-1 space-y-2">
             <div className="p-2 rounded-xl bg-[#0F1F38] text-white text-center">
-              <div className="text-[10px] uppercase tracking-wider text-slate-300">Code Salle (3 min)</div>
-              <div className="text-3xl font-mono font-extrabold tracking-widest text-emerald-400">{roomPin}</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-300">
+                Code Salle (3 min)
+              </div>
+              <div className="text-3xl font-mono font-extrabold tracking-widest text-emerald-400">
+                {roomPin}
+              </div>
             </div>
             <div>
               <div className="flex justify-between text-[11px] text-[var(--sc-text-meta)] mb-1">
                 <span>Temps restant</span>
                 <span className="font-mono font-bold">
-                  {String(Math.floor(slotSec / 60)).padStart(2, "0")}:{String(slotSec % 60).padStart(2, "0")}
+                  {String(Math.floor(slotSec / 60)).padStart(2, "0")}:
+                  {String(slotSec % 60).padStart(2, "0")}
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-[var(--sc-border)] overflow-hidden">
@@ -543,7 +626,10 @@ export const AttendanceFloatingPanel: React.FC<{
               </div>
             </div>
             <div className="text-xs font-semibold text-[var(--sc-text-primary)]">
-              Présents : <span className="text-[var(--sc-accent)] font-bold">{presentList.length}</span>
+              Présents :{" "}
+              <span className="text-[var(--sc-accent)] font-bold">
+                {presentList.length}
+              </span>
             </div>
           </div>
         </div>
@@ -587,11 +673,19 @@ export const AttendanceFloatingPanel: React.FC<{
         {presentList.length > 0 && (
           <div className="space-y-1 max-h-32 overflow-y-auto border-t border-[var(--sc-border)] pt-2">
             {presentList.map((p) => (
-              <div key={p.id} className="flex items-center justify-between text-xs px-2 py-1 rounded-lg bg-[var(--sc-bg)]">
+              <div
+                key={p.id}
+                className="flex items-center justify-between text-xs px-2 py-1 rounded-lg bg-[var(--sc-bg)]"
+              >
                 <span className="font-medium truncate">
-                  {p.fullName} <span className="text-[var(--sc-text-meta)]">({p.matricule})</span>
+                  {p.fullName}{" "}
+                  <span className="text-[var(--sc-text-meta)]">
+                    ({p.matricule})
+                  </span>
                 </span>
-                <span className="text-[10px] font-mono text-emerald-600 shrink-0">{p.time}</span>
+                <span className="text-[10px] font-mono text-emerald-600 shrink-0">
+                  {p.time}
+                </span>
               </div>
             ))}
           </div>
@@ -602,7 +696,14 @@ export const AttendanceFloatingPanel: React.FC<{
 };
 
 /* ==================== 3. Tirage au sort ==================== */
-const WHEEL_COLORS = ["#0B1F3A", "#059669", "#0284C7", "#D97706", "#7C3AED", "#E11D48"];
+const WHEEL_COLORS = [
+  "#0B1F3A",
+  "#059669",
+  "#0284C7",
+  "#D97706",
+  "#7C3AED",
+  "#E11D48",
+];
 
 function cryptoRandomInt(max: number): number {
   const arr = new Uint32Array(1);
@@ -615,7 +716,9 @@ export const PickerFloatingPanel: React.FC<{
   onToast?: (msg: string) => void;
 }> = ({ onClose, onToast }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [students, setStudents] = useState<Student[]>(() => StudentService.list());
+  const [students, setStudents] = useState<Student[]>(() =>
+    StudentService.list(),
+  );
   const [nameInput, setNameInput] = useState("");
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
@@ -674,7 +777,12 @@ export const PickerFloatingPanel: React.FC<{
   };
 
   return (
-    <FloatingWindow title="Tirage au sort" icon={<Dices className="w-4 h-4" />} onClose={onClose} className="w-[380px] max-h-[75vh]">
+    <FloatingWindow
+      title="Tirage au sort"
+      icon={<Dices className="w-4 h-4" />}
+      onClose={onClose}
+      className="w-[380px] max-h-[75vh]"
+    >
       <div className="space-y-3">
         {/* Manual input + Excel/CSV import */}
         <form onSubmit={addNames} className="flex gap-1.5">
@@ -696,7 +804,12 @@ export const PickerFloatingPanel: React.FC<{
             className="hidden"
             onChange={(e) => handleExcelImport(e.target.files?.[0])}
           />
-          <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()} actionId="picker:import-excel">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => fileRef.current?.click()}
+            actionId="picker:import-excel"
+          >
             <Upload className="w-3.5 h-3.5" /> Importer Excel / CSV
           </Button>
           {students.length > 0 && (
@@ -709,7 +822,8 @@ export const PickerFloatingPanel: React.FC<{
                 setSelected(null);
               }}
             >
-              <Trash2 className="w-3.5 h-3.5 text-[var(--sc-danger)]" /> Vider ({students.length})
+              <Trash2 className="w-3.5 h-3.5 text-[var(--sc-danger)]" /> Vider (
+              {students.length})
             </Button>
           )}
         </div>
@@ -717,7 +831,8 @@ export const PickerFloatingPanel: React.FC<{
         {/* Wheel + Result */}
         {students.length === 0 ? (
           <div className="p-4 text-center text-xs text-[var(--sc-text-secondary)] rounded-xl border border-dashed border-[var(--sc-border)]">
-            Saisissez des noms ci-dessus ou importez un fichier Excel (`.xlsx`, `.csv`) pour lancer la roue.
+            Saisissez des noms ci-dessus ou importez un fichier Excel (`.xlsx`,
+            `.csv`) pour lancer la roue.
           </div>
         ) : (
           <div className="flex items-center gap-4 pt-1">
@@ -728,7 +843,9 @@ export const PickerFloatingPanel: React.FC<{
                 className="w-full h-full"
                 style={{
                   transform: `rotate(${rotation}deg)`,
-                  transition: spinning ? "transform 2.8s cubic-bezier(0.15, 0.85, 0.25, 1)" : "none",
+                  transition: spinning
+                    ? "transform 2.8s cubic-bezier(0.15, 0.85, 0.25, 1)"
+                    : "none",
                 }}
               >
                 {students.map((st, idx) => {
@@ -745,7 +862,12 @@ export const PickerFloatingPanel: React.FC<{
                   return (
                     <g key={st.id}>
                       {students.length === 1 ? (
-                        <circle cx="100" cy="100" r="95" fill={WHEEL_COLORS[0]} />
+                        <circle
+                          cx="100"
+                          cy="100"
+                          r="95"
+                          fill={WHEEL_COLORS[0]}
+                        />
                       ) : (
                         <path
                           d={`M100,100 L${x1},${y1} A95,95 0 ${angle > Math.PI ? 1 : 0},1 ${x2},${y2} Z`}
@@ -762,21 +884,43 @@ export const PickerFloatingPanel: React.FC<{
                         fontWeight="700"
                         textAnchor="middle"
                         dominantBaseline="middle"
-                        transform={students.length === 1 ? undefined : `rotate(${(mid * 180) / Math.PI}, ${tx}, ${ty})`}
+                        transform={
+                          students.length === 1
+                            ? undefined
+                            : `rotate(${(mid * 180) / Math.PI}, ${tx}, ${ty})`
+                        }
                       >
                         {st.fullName.split(" ")[0]}
                       </text>
                     </g>
                   );
                 })}
-                <circle cx="100" cy="100" r="14" fill="#FFF" stroke="#0B1F3A" strokeWidth="3" />
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="14"
+                  fill="#FFF"
+                  stroke="#0B1F3A"
+                  strokeWidth="3"
+                />
               </svg>
             </div>
 
             <div className="flex-1 space-y-2.5 text-center">
-              <div className="text-xs text-[var(--sc-text-meta)]">Étudiant sélectionné</div>
-              <div className="text-xl font-bold text-[var(--sc-accent)] truncate">{selected?.fullName ?? "—"}</div>
-              <Button size="sm" variant="primary" className="w-full" onClick={spin} disabled={spinning} actionId="picker:spin">
+              <div className="text-xs text-[var(--sc-text-meta)]">
+                Étudiant sélectionné
+              </div>
+              <div className="text-xl font-bold text-[var(--sc-accent)] truncate">
+                {selected?.fullName ?? "—"}
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                className="w-full"
+                onClick={spin}
+                disabled={spinning}
+                actionId="picker:spin"
+              >
                 {spinning ? "Tirage..." : "Lancer le tirage"}
               </Button>
             </div>
@@ -794,11 +938,19 @@ export const RecordingTimerFloatingPanel: React.FC<{
   recSeconds: number;
   onToggleRecording: () => void;
   onClose: () => void;
-}> = ({ initialTab = "rec", isRecording, recSeconds, onToggleRecording, onClose }) => {
+}> = ({
+  initialTab = "rec",
+  isRecording,
+  recSeconds,
+  onToggleRecording,
+  onClose,
+}) => {
   const [tab, setTab] = useState<"rec" | "timer">(initialTab);
   const [timerSec, setTimerSec] = useState(300);
   const [timerRunning, setTimerRunning] = useState(false);
-  const [recordings, setRecordings] = useState<RecordingItem[]>(() => RecordingService.list());
+  const [recordings, setRecordings] = useState<RecordingItem[]>(() =>
+    RecordingService.list(),
+  );
   const [activeVideoUrl, setActiveVideoUrl] = useState<string | null>(null);
   const [activeRecTitle, setActiveRecTitle] = useState<string>("");
 
@@ -820,7 +972,8 @@ export const RecordingTimerFloatingPanel: React.FC<{
     return () => clearInterval(id);
   }, [timerRunning]);
 
-  const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const fmt = (s: number) =>
+    `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 
   const playRecording = async (rec: RecordingItem) => {
     const file = await idbGetFile(rec.id);
@@ -851,15 +1004,31 @@ export const RecordingTimerFloatingPanel: React.FC<{
   return (
     <FloatingWindow
       title={tab === "rec" ? "Studio d'enregistrement" : "Minuteur"}
-      icon={tab === "rec" ? <Video className="w-4 h-4" /> : <TimerIcon className="w-4 h-4" />}
+      icon={
+        tab === "rec" ? (
+          <Video className="w-4 h-4" />
+        ) : (
+          <TimerIcon className="w-4 h-4" />
+        )
+      }
       onClose={onClose}
       className="w-[340px] max-h-[78vh]"
     >
       <div className="flex gap-1.5 mb-3">
-        <Button size="sm" variant={tab === "rec" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("rec")}>
+        <Button
+          size="sm"
+          variant={tab === "rec" ? "primary" : "secondary"}
+          className="flex-1"
+          onClick={() => setTab("rec")}
+        >
           REC &amp; Vidéos
         </Button>
-        <Button size="sm" variant={tab === "timer" ? "primary" : "secondary"} className="flex-1" onClick={() => setTab("timer")}>
+        <Button
+          size="sm"
+          variant={tab === "timer" ? "primary" : "secondary"}
+          className="flex-1"
+          onClick={() => setTab("timer")}
+        >
           Minuteur
         </Button>
       </div>
@@ -868,8 +1037,12 @@ export const RecordingTimerFloatingPanel: React.FC<{
         <div className="space-y-3">
           <div className="rounded-xl bg-[#0F1F38] text-white p-3 text-center space-y-2.5">
             <div className="flex items-center justify-center gap-2.5">
-              <span className={`w-3 h-3 rounded-full ${isRecording ? "bg-red-500 animate-pulse shadow-[0_0_10px_#ef4444]" : "bg-slate-400"}`} />
-              <span className="text-2xl font-mono font-bold tracking-wider">{fmt(recSeconds)}</span>
+              <span
+                className={`w-3 h-3 rounded-full ${isRecording ? "bg-red-500 animate-pulse shadow-[0_0_10px_#ef4444]" : "bg-slate-400"}`}
+              />
+              <span className="text-2xl font-mono font-bold tracking-wider">
+                {fmt(recSeconds)}
+              </span>
             </div>
             <Button
               variant={isRecording ? "danger" : "primary"}
@@ -877,8 +1050,14 @@ export const RecordingTimerFloatingPanel: React.FC<{
               onClick={onToggleRecording}
               actionId="rec:toggle"
             >
-              {isRecording ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              <span>{isRecording ? "Stop & Sauvegarder" : "Démarrer capture"}</span>
+              {isRecording ? (
+                <Square className="w-4 h-4" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
+              <span>
+                {isRecording ? "Stop & Sauvegarder" : "Démarrer capture"}
+              </span>
             </Button>
           </div>
 
@@ -895,7 +1074,12 @@ export const RecordingTimerFloatingPanel: React.FC<{
                   Fermer
                 </button>
               </div>
-              <video src={activeVideoUrl} controls autoPlay className="w-full max-h-44 bg-black" />
+              <video
+                src={activeVideoUrl}
+                controls
+                autoPlay
+                className="w-full max-h-44 bg-black"
+              />
             </div>
           )}
 
@@ -906,7 +1090,8 @@ export const RecordingTimerFloatingPanel: React.FC<{
             </div>
             {recordings.length === 0 ? (
               <p className="text-xs text-[var(--sc-text-meta)] text-center py-2">
-                Aucune capture enregistrée. Cliquez sur « Démarrer capture » pour filmer le tableau.
+                Aucune capture enregistrée. Cliquez sur « Démarrer capture »
+                pour filmer le tableau.
               </p>
             ) : (
               <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
@@ -916,9 +1101,15 @@ export const RecordingTimerFloatingPanel: React.FC<{
                     className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)]/60"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">{r.title}</div>
+                      <div className="text-xs font-semibold truncate text-[var(--sc-text-primary)]">
+                        {r.title}
+                      </div>
                       <div className="text-[10px] text-[var(--sc-text-meta)]">
-                        {fmt(r.durationSec)} • {new Date(r.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        {fmt(r.durationSec)} •{" "}
+                        {new Date(r.createdAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -962,17 +1153,39 @@ export const RecordingTimerFloatingPanel: React.FC<{
           <div className="text-3xl font-mono font-bold">{fmt(timerSec)}</div>
           <div className="flex justify-center gap-1.5">
             {[60, 300, 600].map((p) => (
-              <Button key={p} size="sm" variant="secondary" onClick={() => { setTimerRunning(false); setTimerSec(p); }}>
+              <Button
+                key={p}
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setTimerRunning(false);
+                  setTimerSec(p);
+                }}
+              >
                 {p / 60}m
               </Button>
             ))}
           </div>
           <div className="flex gap-2">
-            <Button variant="primary" className="flex-1" onClick={() => setTimerRunning(!timerRunning)}>
-              {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            <Button
+              variant="primary"
+              className="flex-1"
+              onClick={() => setTimerRunning(!timerRunning)}
+            >
+              {timerRunning ? (
+                <Pause className="w-4 h-4" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
               <span>{timerRunning ? "Pause" : "Start"}</span>
             </Button>
-            <Button variant="secondary" onClick={() => { setTimerRunning(false); setTimerSec(300); }}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setTimerRunning(false);
+                setTimerSec(300);
+              }}
+            >
               Reset
             </Button>
           </div>
@@ -1019,7 +1232,12 @@ export const CameraStatusFloatingPanel: React.FC<{
   }, []);
 
   return (
-    <FloatingWindow title="Caméra & Suivi" icon={<Camera className="w-4 h-4" />} onClose={onClose} className="w-80">
+    <FloatingWindow
+      title="Caméra & Suivi"
+      icon={<Camera className="w-4 h-4" />}
+      onClose={onClose}
+      className="w-80"
+    >
       <div className="space-y-3">
         <div className="flex gap-3 items-center">
           <canvas
@@ -1031,7 +1249,9 @@ export const CameraStatusFloatingPanel: React.FC<{
           <div className="text-xs space-y-1.5 flex-1">
             <div className="flex justify-between">
               <span>Caméra</span>
-              <StatusBadge tone={snap.hasCamera ? "ok" : "neutral"}>{snap.hasCamera ? "OK" : "OFF"}</StatusBadge>
+              <StatusBadge tone={snap.hasCamera ? "ok" : "neutral"}>
+                {snap.hasCamera ? "OK" : "OFF"}
+              </StatusBadge>
             </div>
             <div className="flex justify-between">
               <span>Suivi main</span>
@@ -1041,13 +1261,15 @@ export const CameraStatusFloatingPanel: React.FC<{
             </div>
             <div className="flex justify-between">
               <span>Latence</span>
-              <span className="font-mono font-semibold">{snap.pointer.inferenceMs || 0} ms</span>
+              <span className="font-mono font-semibold">
+                {snap.pointer.inferenceMs || 0} ms
+              </span>
             </div>
           </div>
         </div>
 
         <div className="flex gap-1.5 sc-action-group">
-          {(["HAND_ML", "MARKER", "MOUSE"] as VisionMode[]).map((m) => (
+          {(["HAND_ML", "REMOTE", "MOUSE"] as VisionMode[]).map((m) => (
             <Button
               key={m}
               size="sm"
@@ -1055,7 +1277,7 @@ export const CameraStatusFloatingPanel: React.FC<{
               className="flex-1 text-xs"
               onClick={() => onModeChange(m)}
             >
-              {m === "HAND_ML" ? "Main" : m === "MARKER" ? "Marqueur" : "Souris"}
+              {m === "HAND_ML" ? "Main" : m === "REMOTE" ? "Remote" : "Souris"}
             </Button>
           ))}
         </div>
@@ -1081,11 +1303,22 @@ export const AiFloatingPanel: React.FC<{
   onClose: () => void;
 }> = ({ contextTitle, boardContext = "", onInsertToBoard, onClose }) => {
   const [prompt, setPrompt] = useState("");
-  const [messages, setMessages] = useState<Array<{ id: string; role: "user" | "assistant"; text: string; isError?: boolean }>>([]);
+  const [messages, setMessages] = useState<
+    Array<{
+      id: string;
+      role: "user" | "assistant";
+      text: string;
+      isError?: boolean;
+    }>
+  >([]);
   const [loading, setLoading] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
-  const [provider, setProvider] = useState<AiProvider>(() => AiService.getConfig().provider);
-  const [apiKey, setApiKey] = useState<string>(() => AiService.getConfig().apiKey);
+  const [provider, setProvider] = useState<AiProvider>(
+    () => AiService.getConfig().provider,
+  );
+  const [apiKey, setApiKey] = useState<string>(
+    () => AiService.getConfig().apiKey,
+  );
 
   const saveAiCfg = (nextProvider: AiProvider, nextKey: string) => {
     setProvider(nextProvider);
@@ -1109,12 +1342,27 @@ export const AiFloatingPanel: React.FC<{
     }
     const query = cleanPrompt || `${action} le contenu affiché`;
     const userId = `u-${Date.now()}`;
-    setMessages((prev) => [...prev, { id: userId, role: "user", text: cleanPrompt ? query : `${action} — ${contextTitle}` }]);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: userId,
+        role: "user",
+        text: cleanPrompt ? query : `${action} — ${contextTitle}`,
+      },
+    ]);
     if (!customText) setPrompt("");
     setLoading(true);
     try {
-      const res = await AiService.generate(action, query, contextTitle, boardContext);
-      setMessages((prev) => [...prev, { id: `a-${Date.now()}`, role: "assistant", text: res }]);
+      const res = await AiService.generate(
+        action,
+        query,
+        contextTitle,
+        boardContext,
+      );
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: "assistant", text: res },
+      ]);
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
@@ -1131,10 +1379,26 @@ export const AiFloatingPanel: React.FC<{
   };
 
   const quickActions = [
-    { id: "Explain", label: "Expliquer", icon: <Lightbulb className="w-4 h-4 text-amber-500" /> },
-    { id: "Summarize", label: "Résumer", icon: <BookOpen className="w-4 h-4 text-sky-500" /> },
-    { id: "Generate Quiz", label: "Quiz", icon: <HelpCircle className="w-4 h-4 text-emerald-600" /> },
-    { id: "Explain Equation", label: "Équation", icon: <Sigma className="w-4 h-4 text-indigo-500" /> },
+    {
+      id: "Explain",
+      label: "Expliquer",
+      icon: <Lightbulb className="w-4 h-4 text-amber-500" />,
+    },
+    {
+      id: "Summarize",
+      label: "Résumer",
+      icon: <BookOpen className="w-4 h-4 text-sky-500" />,
+    },
+    {
+      id: "Generate Quiz",
+      label: "Quiz",
+      icon: <HelpCircle className="w-4 h-4 text-emerald-600" />,
+    },
+    {
+      id: "Explain Equation",
+      label: "Équation",
+      icon: <Sigma className="w-4 h-4 text-indigo-500" />,
+    },
   ];
 
   return (
@@ -1150,7 +1414,11 @@ export const AiFloatingPanel: React.FC<{
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
             <span className="truncate font-medium">
-              {provider === "pollinations" ? "Pollinations (Gratuit)" : provider === "groq" ? "Groq Llama 3.3" : "Gemini 2.0"}
+              {provider === "pollinations"
+                ? "Pollinations (Gratuit)"
+                : provider === "groq"
+                  ? "Groq Llama 3.3"
+                  : "Gemini 2.0"}
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -1180,7 +1448,9 @@ export const AiFloatingPanel: React.FC<{
         {/* Configuration API Gratuite */}
         {showConfig && (
           <div className="p-2.5 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)]/80 space-y-2 text-xs">
-            <div className="font-semibold text-[var(--sc-text-primary)]">Fournisseur IA gratuit :</div>
+            <div className="font-semibold text-[var(--sc-text-primary)]">
+              Fournisseur IA gratuit :
+            </div>
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
@@ -1222,9 +1492,12 @@ export const AiFloatingPanel: React.FC<{
               <div className="w-10 h-10 rounded-2xl bg-[var(--sc-accent-light)] text-[var(--sc-accent)] flex items-center justify-center mx-auto">
                 <Sparkles className="w-5 h-5" />
               </div>
-              <div className="text-sm font-semibold text-[var(--sc-text)]">Copilote Pédagogique Live</div>
+              <div className="text-sm font-semibold text-[var(--sc-text)]">
+                Copilote Pédagogique Live
+              </div>
               <p className="text-xs text-[var(--sc-text-secondary)]">
-                Posez n&apos;importe quelle question ou cliquez sur une action rapide pour interroger l&apos;API IA gratuite.
+                Posez n&apos;importe quelle question ou cliquez sur une action
+                rapide pour interroger l&apos;API IA gratuite.
               </p>
             </div>
           )}
@@ -1287,7 +1560,9 @@ export const AiFloatingPanel: React.FC<{
               className="sc-transition flex flex-col items-center justify-center gap-1 p-2 rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] hover:bg-[var(--sc-accent-light)] hover:border-[var(--sc-accent)] cursor-pointer shadow-sm"
             >
               {qa.icon}
-              <span className="text-[11px] font-semibold text-[var(--sc-text)]">{qa.label}</span>
+              <span className="text-[11px] font-semibold text-[var(--sc-text)]">
+                {qa.label}
+              </span>
             </button>
           ))}
         </div>
@@ -1305,7 +1580,12 @@ export const AiFloatingPanel: React.FC<{
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
-          <Button type="submit" variant="primary" disabled={loading || !prompt.trim()} aria-label="Envoyer">
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={loading || !prompt.trim()}
+            aria-label="Envoyer"
+          >
             <Send className="w-4 h-4" />
           </Button>
         </form>

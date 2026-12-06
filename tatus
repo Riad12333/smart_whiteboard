@@ -1,0 +1,3 @@
+[33m9c54602[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32miness[m[33m, [m[1;31morigin/youss[m[33m, [m[1;31morigin/rapuf[m[33m, [m[1;31morigin/moon[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/iness[m[33m)[m feat(ui): apply Magic Light redesign, 3D radial menu, Magic Pen, and presentation 3D menu
+[33me5de20e[m Step 15: Fix Gemini 404 by using gemini-2.5-flash with automatic model discovery fallback
+[33mbfbcd2a[m Step 14: Fix root cause of PDF scroll reload/flicker (memoize activeDoc, key on doc.id, isolate text extraction & canvas cache)

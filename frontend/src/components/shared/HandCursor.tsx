@@ -26,7 +26,8 @@ export const HandCursor: React.FC = () => {
 
       if (snap.mode === "MOUSE" || !snap.pointer.detected) return;
 
-      const { clientX, clientY, snapped, dwellProgress, pinching } = snap.pointer;
+      const { clientX, clientY, snapped, dwellProgress, pinching } =
+        snap.pointer;
       ctx.save();
 
       // Inner dot
@@ -48,7 +49,13 @@ export const HandCursor: React.FC = () => {
         ctx.strokeStyle = "#0B1F3A";
         ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(clientX, clientY, radius + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * dwellProgress);
+        ctx.arc(
+          clientX,
+          clientY,
+          radius + 5,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * dwellProgress,
+        );
         ctx.stroke();
       }
 

@@ -210,6 +210,8 @@ export const MagicBoardPage: React.FC = () => {
   // Vision
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
   const handPenDownRef = useRef(false);
+  const remotePanLastRef = useRef<{ x: number; y: number } | null>(null);
+  const remoteActionStateRef = useRef<"idle" | "armed" | "drawing">("idle");
   const prevPinchRef = useRef(false);
 
   // Modals & AI
@@ -240,21 +242,14 @@ export const MagicBoardPage: React.FC = () => {
   });
   const [imageLoadTick, setImageLoadTick] = useState(0);
   const [selectedScreenPos, setSelectedScreenPos] = useState<{ x: number; y: number } | null>(null);
-  const [orbPos, setOrbPos] = useState<{ x: number; y: number }>(() => {
-    try {
-      const raw = localStorage.getItem("sc_ml_orb_pos");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed?.x === "number" && typeof parsed?.y === "number") return parsed;
-      }
-    } catch { }
+  // Fixed MagicOrb placement: slightly inset from the lower-right edge.
+  // Deliberately ignore any older saved drag position so every launch uses this layout.
+  const [orbPos] = useState<{ x: number; y: number }>(() => {
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-    return { x: vw - 76, y: vh - 76 };
+    return { x: Math.max(16, vw - 190), y: Math.max(16, vh - 210) };
   });
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
-  const [draggingOrb, setDraggingOrb] = useState(false);
-  const orbDragRef = useRef<{ px: number; py: number; ox: number; oy: number; moved: boolean } | null>(null);
   const [magicPenEnabled, setMagicPenEnabled] = useState(false);
   const [magicPenMode, setMagicPenMode] = useState<MagicPenMode>("clean");
   const [recentColors, setRecentColors] = useState<string[]>(["#6d4df2", "#3b82f6", "#ec4899", "#f59e0b", "#10b981"]);
@@ -546,28 +541,97 @@ export const MagicBoardPage: React.FC = () => {
     [pageIdx]
   );
 
-  // VisionBridge integration (Pinch, Spotlight, Remote LEFT_CLICK / RIGHT_CLICK)
+  // VisionBridge integration (Pinch mode, Remote mode, Spotlight)
   useEffect(() => {
     const unsubSnap = visionBridge.subscribe((snap) => {
       setVision(snap);
+
+      // MagicOrb is intentionally fixed in place. Pinch the centre button to close it.
+      if (radialOpen && snap.mode === "HAND_ML" && snap.pointer.pinching &&
+          snap.pointer.hoveredTarget?.dataset.action === "radial-close" &&
+          !prevPinchRef.current) {
+        setRadialOpen(false);
+      }
+
       if (snap.mode !== "MOUSE" && snap.pointer.detected) {
         setSpotlightPos({ x: snap.pointer.clientX, y: snap.pointer.clientY });
         const container = canvasWrapRef.current;
-        if (container && !snap.pointer.hoveredTarget) {
+        // Keep the pinch edge state in sync even while the hand is over UI.
+        // Otherwise opening MagicOrb can leave the canvas handler out of sync.
+        const wasPinching = prevPinchRef.current;
+        prevPinchRef.current = snap.pointer.pinching;
+
+        // Never start or extend a canvas stroke while MagicOrb is open.
+        if (container && !radialOpen && !snap.pointer.hoveredTarget) {
           const rect = container.getBoundingClientRect();
           const pos = viewportToCanvas(snap.pointer.clientX, snap.pointer.clientY, rect, rect.width, rect.height);
           const world = toWorldPoint(pos.u, pos.v);
-          if (snap.pointer.pinching && !prevPinchRef.current && pos.insideCanvas) {
+
+          if (snap.mode === "REMOTE") {
+            // The remote's upper button toggles pen-down on the empty canvas.
+            // While pen-down, moving the hand extends the stroke continuously.
+            if (handPenDownRef.current && pos.insideCanvas) {
+              if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
+                extendStrokeAt(world.x, world.y);
+              } else if (tool === "pan" && remotePanLastRef.current) {
+                const dx = pos.u - remotePanLastRef.current.x;
+                const dy = pos.v - remotePanLastRef.current.y;
+                setStagePos((current) => ({ x: current.x + dx, y: current.y + dy }));
+                remotePanLastRef.current = { x: pos.u, y: pos.v };
+              }
+            }
+          } else if (snap.pointer.pinching && !wasPinching && pos.insideCanvas) {
             beginStrokeAt(world.x, world.y);
-          } else if ((snap.pointer.pinching || handPenDownRef.current) && pos.insideCanvas) {
+          } else if (snap.mode === "HAND_ML" && snap.pointer.pinching && pos.insideCanvas) {
+            // Main mode is strictly pinch-to-draw. Remote pen state must never
+            // keep a stroke alive after switching back to hand mode.
             extendStrokeAt(world.x, world.y);
-          } else if (!snap.pointer.pinching && prevPinchRef.current) {
+          } else if (!snap.pointer.pinching && wasPinching) {
             setIsDrawing(false);
           }
-          prevPinchRef.current = snap.pointer.pinching;
+        } else if (!snap.pointer.pinching && wasPinching) {
+          setIsDrawing(false);
         }
       }
     });
+
+    // Finish a remote drawing or panning action and apply Magic Pen processing.
+    const releaseRemotePen = () => {
+      if (!handPenDownRef.current) {
+        remoteActionStateRef.current = "idle";
+        remotePanLastRef.current = null;
+        return;
+      }
+
+      handPenDownRef.current = false;
+      remotePanLastRef.current = null;
+      remoteActionStateRef.current = "idle";
+      setIsDrawing(false);
+
+      if (
+        magicPenEnabled &&
+        tool === "pen" &&
+        (magicPenMode === "clean" || magicPenMode === "complete")
+      ) {
+        const last = currentPage.objects[currentPage.objects.length - 1];
+        if (
+          last &&
+          last.kind === "stroke" &&
+          last.tool === "pen" &&
+          last.points.length >= 6
+        ) {
+          const { obj: converted, label } = processMagicStroke(last, magicPenMode);
+          setPages((prev) =>
+            prev.map((page, i) =>
+              i === pageIdx
+                ? { ...page, objects: [...page.objects.slice(0, -1), converted] }
+                : page
+            )
+          );
+          if (converted.kind === "shape") showToast(label);
+        }
+      }
+    };
 
     const unsubRemote = visionBridge.onRemoteAction((event, snap) => {
       if (presentationMode) {
@@ -575,7 +639,11 @@ export const MagicBoardPage: React.FC = () => {
         else if (event === "RIGHT_CLICK") setPageIdx((i) => Math.max(0, i - 1));
         return;
       }
+
       if (event === "LEFT_CLICK") {
+        // Hovered interface targets and the Magic Orb are handled by visionBridge.
+        if (snap.pointer.hoveredTarget || radialOpen) return;
+
         const container = canvasWrapRef.current;
         if (!container) return;
         const rect = container.getBoundingClientRect();
@@ -584,32 +652,101 @@ export const MagicBoardPage: React.FC = () => {
         const pos = viewportToCanvas(cx, cy, rect, rect.width, rect.height);
         if (!pos.insideCanvas) return;
 
-        if (!handPenDownRef.current) {
-          handPenDownRef.current = true;
-          const world = toWorldPoint(pos.u, pos.v);
-          beginStrokeAt(world.x, world.y);
-          showToast("Stylo posé (Télécommande)");
-        } else {
-          handPenDownRef.current = false;
-          setIsDrawing(false);
-          showToast("Stylo levé");
+        const world = toWorldPoint(pos.u, pos.v);
+        const continuousTool =
+          tool === "pen" || tool === "highlighter" || tool === "eraser" || tool === "pan";
+
+        // Continuous tools: first press arms, second starts, third stops.
+        if (continuousTool) {
+          if (remoteActionStateRef.current === "idle") {
+            remoteActionStateRef.current = "armed";
+            showToast("Positionnez le pointeur, puis appuyez pour commencer");
+            return;
+          }
+
+          if (remoteActionStateRef.current === "armed") {
+            remoteActionStateRef.current = "drawing";
+            handPenDownRef.current = true;
+            if (tool === "pan") {
+              remotePanLastRef.current = { x: pos.u, y: pos.v };
+            } else {
+              beginStrokeAt(world.x, world.y);
+            }
+            showToast("Action démarrée — appuyez encore pour arrêter");
+            return;
+          }
+
+          releaseRemotePen();
+          showToast("Action arrêtée");
+          return;
+        }
+
+        // One-shot tools: first press arms, second executes at the current pointer.
+        if (remoteActionStateRef.current === "idle") {
+          remoteActionStateRef.current = "armed";
+          showToast("Pointez l'endroit souhaité, puis confirmez");
+          return;
+        }
+        remoteActionStateRef.current = "idle";
+
+        if (["rect", "circle", "triangle", "line", "arrow"].includes(tool)) {
+          const shape: CanvasObject = {
+            id: `shp-${Date.now()}`,
+            kind: "shape",
+            shapeType: tool as "rect" | "circle" | "triangle" | "line" | "arrow",
+            x: world.x,
+            y: world.y,
+            width: 140,
+            height: 90,
+            stroke: penColor,
+            strokeWidth: 3,
+          };
+          commitObjects([...currentPage.objects, shape]);
+          setTool("select");
+          setSelectedId(shape.id);
+        } else if (tool === "sticky") {
+          const sticky: CanvasObject = {
+            id: `stk-${Date.now()}`,
+            kind: "sticky",
+            x: world.x,
+            y: world.y,
+            width: 210,
+            height: 140,
+            text: "Note de cours...",
+            bgColor: "#FEF3C7",
+          };
+          commitObjects([...currentPage.objects, sticky]);
+          setTool("select");
+          setSelectedId(sticky.id);
+        } else if (tool === "text") {
+          setTextInput("");
+          setTextModalOpen(true);
+        } else if (tool === "select") {
+          const layer = layerRef.current;
+          const hit = layer?.getIntersection({ x: pos.u, y: pos.v });
+          let node: Konva.Node | null = hit ?? null;
+          while (node && !node.id()) node = node.getParent();
+          setSelectedId(node?.id() || null);
+        } else if (tool === "spotlight") {
+          setSpotlightOn((value) => !value);
         }
       } else if (event === "RIGHT_CLICK") {
-        if (handPenDownRef.current) {
-          handPenDownRef.current = false;
-          setIsDrawing(false);
-          showToast("Stylo levé");
-        } else {
-          handleUndo();
-        }
+        // Lower remote button remains Undo.
+        if (handPenDownRef.current) releaseRemotePen();
+        else remoteActionStateRef.current = "idle";
+        handleUndo();
       }
     });
+
+    // Safety stop if the browser loses focus; key-up no longer ends drawing.
+    window.addEventListener("blur", releaseRemotePen);
 
     return () => {
       unsubSnap();
       unsubRemote();
+      window.removeEventListener("blur", releaseRemotePen);
     };
-  }, [beginStrokeAt, extendStrokeAt, handleUndo, pages.length, presentationMode, showToast, toWorldPoint]);
+  }, [beginStrokeAt, commitObjects, currentPage.objects, extendStrokeAt, handleUndo, magicPenEnabled, magicPenMode, pageIdx, pages.length, penColor, presentationMode, radialOpen, showToast, toWorldPoint, tool]);
 
   const handleStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
     const stage = e.target.getStage();
@@ -784,7 +921,7 @@ export const MagicBoardPage: React.FC = () => {
 
   const handleVisionModeChange = async (nextMode: VisionMode) => {
     const res = await visionBridge.setMode(nextMode);
-    if (nextMode === "MARKER") setAccent("blue");
+    if (nextMode === "REMOTE") setAccent("blue");
     else setAccent("emerald");
     showToast(res.message);
   };
@@ -1750,59 +1887,19 @@ export const MagicBoardPage: React.FC = () => {
                 type="button"
                 data-hand-target=""
                 data-action="magic:orb"
-                onPointerDown={(e) => {
+                onClick={(e) => {
                   e.stopPropagation();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  orbDragRef.current = {
-                    px: e.clientX,
-                    py: e.clientY,
-                    ox: orbPos.x,
-                    oy: orbPos.y,
-                    moved: false,
-                  };
-                  setDraggingOrb(true);
-                }}
-                onPointerMove={(e) => {
-                  const st = orbDragRef.current;
-                  if (!st) return;
-                  const dx = e.clientX - st.px;
-                  const dy = e.clientY - st.py;
-                  if (Math.hypot(dx, dy) > 6) st.moved = true;
-                  if (st.moved) {
-                    const vw = window.innerWidth;
-                    const vh = window.innerHeight;
-                    const nx = Math.max(12, Math.min(vw - 72, st.ox + dx));
-                    const ny = Math.max(12, Math.min(vh - 72, st.oy + dy));
-                    setOrbPos({ x: nx, y: ny });
-                  }
-                }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  const st = orbDragRef.current;
-                  orbDragRef.current = null;
-                  setDraggingOrb(false);
-                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                  if (st?.moved) {
-                    try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(orbPos)); } catch { }
-                  } else {
-                    setRadialInitialPanel(null);
-                    setRadialPos({ x: orbPos.x + 30, y: orbPos.y + 30 });
-                    setRadialOpen(true);
-                  }
+                  setRadialInitialPanel(null);
+                  setRadialPos({ x: orbPos.x + 30, y: orbPos.y + 30 });
+                  setRadialOpen(true);
                 }}
                 style={{
                   left: `${orbPos.x}px`,
                   top: `${orbPos.y}px`,
-                  transform: draggingOrb ? "scale(1.14)" : undefined,
-                  transition: draggingOrb
-                    ? "box-shadow 180ms ease"
-                    : "left 300ms var(--ease-spring), top 300ms var(--ease-spring), transform 220ms var(--ease-spring)",
+                  transition: "left 300ms var(--ease-spring), top 300ms var(--ease-spring)",
                 }}
-                title="Menu magique (M) · Glisser pour déplacer"
-                className={`ml-orb fixed z-[61] flex h-[60px] w-[60px] items-center justify-center rounded-full text-white ${draggingOrb ? "cursor-grabbing" : "cursor-grab"
-                  }`}
+                title="Menu magique (M)"
+                className="ml-orb fixed z-[61] flex h-[60px] w-[60px] cursor-pointer items-center justify-center rounded-full text-white"
               >
                 <Wand2 className="h-6 w-6 drop-shadow" />
               </button>
@@ -1813,12 +1910,6 @@ export const MagicBoardPage: React.FC = () => {
               open={radialOpen}
               onClose={() => setRadialOpen(false)}
               position={radialPos}
-              onMovePosition={(pos) => {
-                setRadialPos(pos);
-                const nextOrb = { x: pos.x - 30, y: pos.y - 30 };
-                setOrbPos(nextOrb);
-                try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(nextOrb)); } catch { }
-              }}
               activeTool={tool}
               onSelectTool={(t) => setTool(t)}
               penColor={penColor}

@@ -3,6 +3,7 @@
  */
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
+let pendingSpeakTimer: number | null = null;
 
 export function isSpeechOutputSupported(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window;
@@ -20,6 +21,10 @@ function pickFrenchVoice(): SpeechSynthesisVoice | null {
 }
 
 export function stopSpeech(): void {
+  if (pendingSpeakTimer !== null) {
+    window.clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
   if (!isSpeechOutputSupported()) return;
   currentUtterance = null;
   window.speechSynthesis.cancel();
@@ -30,6 +35,7 @@ export function speakFrench(
   options?: {
     enabled?: boolean;
     rate?: number;
+    delayMs?: number;
     onStart?: () => void;
     onEnd?: () => void;
   }
@@ -45,7 +51,14 @@ export function speakFrench(
   }
 
   // Cancel any active speech so audio never overlaps
-  window.speechSynthesis.cancel();
+  if (pendingSpeakTimer !== null) {
+    window.clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+  const wasBusy = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+  if (wasBusy) {
+    window.speechSynthesis.cancel();
+  }
 
   const utterance = new SpeechSynthesisUtterance(clean);
   utterance.lang = "fr-FR";
@@ -68,6 +81,24 @@ export function speakFrench(
   };
 
   currentUtterance = utterance;
-  window.speechSynthesis.speak(utterance);
+  const triggerSpeak = () => {
+    if (currentUtterance !== utterance) return;
+    try {
+      window.speechSynthesis.resume();
+    } catch {
+      // Ignore resume errors
+    }
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const effectiveDelay = options?.delayMs ?? (wasBusy ? 80 : 0);
+  if (effectiveDelay > 0) {
+    pendingSpeakTimer = window.setTimeout(() => {
+      pendingSpeakTimer = null;
+      triggerSpeak();
+    }, effectiveDelay);
+  } else {
+    triggerSpeak();
+  }
 }
 

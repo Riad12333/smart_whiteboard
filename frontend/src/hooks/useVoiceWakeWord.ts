@@ -96,6 +96,8 @@ export function useVoiceWakeWord(options: {
     speakFrench(MADJID_GREETING_TEXT, {
       enabled: true,
       rate: 1.0,
+      // Wait briefly so SpeechRecognition finishes releasing the audio device on Windows
+      delayMs: 220,
       onStart: () => setSpeaking(true),
       onEnd: () => {
         setSpeaking(false);

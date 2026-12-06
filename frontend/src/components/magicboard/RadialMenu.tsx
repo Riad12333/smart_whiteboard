@@ -129,6 +129,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
   const draggingWheelRef = useRef(false);
   const [draggingMenu, setDraggingMenu] = useState(false);
   const dragStartRef = useRef<{ px: number; py: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const ignoreNextClickRef = useRef(false);
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 720;
@@ -224,11 +225,12 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
       style={{
         left: `${centerX}px`,
         top: `${centerY}px`,
-        transition: draggingMenu ? "opacity 200ms ease" : "left 260ms var(--ease-spring), top 260ms var(--ease-spring), opacity 200ms ease",
+        transition: draggingMenu
+          ? "opacity 200ms ease"
+          : "left 260ms var(--ease-spring), top 260ms var(--ease-spring), opacity 200ms ease",
       }}
-      className={`fixed z-[60] -ml-[150px] -mt-[150px] h-[300px] w-[300px] ${
-        open ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
-      }`}
+      className={`fixed z-[60] -ml-[150px] -mt-[150px] h-[300px] w-[300px] ${open ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+        }`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* SVG 6-sector Radial Ring */}
@@ -260,9 +262,8 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 transition: `transform 450ms var(--ease-spring) ${k * 45}ms, opacity 250ms ease ${k * 45}ms, fill 180ms ease`,
                 filter: "drop-shadow(0 8px 14px rgba(109, 77, 242, 0.22))",
               }}
-              className={`cursor-pointer stroke-[1.2] ${
-                isActive ? "fill-[url(#ml-gw)]" : "fill-[var(--ml-glass)] hover:fill-[url(#ml-gw)]"
-              }`}
+              className={`cursor-pointer stroke-[1.2] ${isActive ? "fill-[url(#ml-gw)]" : "fill-[var(--ml-glass)] hover:fill-[url(#ml-gw)]"
+                }`}
               stroke="var(--ml-border)"
             >
               <title>{sec.label}</title>
@@ -289,9 +290,8 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 opacity: open ? 1 : 0,
                 transition: "opacity 280ms ease 200ms",
               }}
-              className={`absolute -ml-[15px] -mt-[15px] flex h-[30px] w-[30px] items-center justify-center ${
-                isActive ? "text-white" : "text-[var(--ml-primary)]"
-              }`}
+              className={`absolute -ml-[15px] -mt-[15px] flex h-[30px] w-[30px] items-center justify-center ${isActive ? "text-white" : "text-[var(--ml-primary)]"
+                }`}
             >
               {sec.icon}
             </div>
@@ -336,14 +336,22 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
           if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
-          if (!st || !st.moved) {
-            onClose();
+          if (st?.moved) {
+            ignoreNextClickRef.current = true;
           }
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (ignoreNextClickRef.current) {
+            ignoreNextClickRef.current = false;
+            return;
+          }
+          onClose();
         }}
         title="Glisser pour déplacer · Cliquer pour fermer"
         style={{
           transform: open ? (draggingMenu ? "scale(1.08)" : "scale(1)") : "scale(0)",
-          transition: "transform 400ms var(--ease-spring)",
+          transition: draggingMenu ? "none" : "transform 400ms var(--ease-spring)",
           background: "radial-gradient(circle at 35% 25%, #c7b8ff, #6d4df2 60%, #3b6cf5)",
           boxShadow: draggingMenu
             ? "0 18px 42px rgba(109, 77, 242, 0.72), inset 0 4px 10px rgba(255,255,255,0.5)"
@@ -359,9 +367,8 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
       {/* Contextual ToolPanel (272px floating panel to the right or left, or bottom sheet on <= 900px) */}
       {open && activePanel && activePanel !== "erase" && (
         <div
-          className={`ml-glass ml-animate-pop fixed bottom-3 left-3 right-3 z-[65] flex flex-col gap-3 rounded-[22px] p-4 md:absolute md:bottom-auto md:-top-[10px] md:w-[272px] ${
-            flipPanelLeft ? "md:left-auto md:right-[316px]" : "md:left-[316px] md:right-auto"
-          }`}
+          className={`ml-glass ml-animate-pop fixed bottom-3 left-3 right-3 z-[65] flex flex-col gap-3 rounded-[22px] p-4 md:absolute md:bottom-auto md:-top-[10px] md:w-[272px] ${flipPanelLeft ? "md:left-auto md:right-[316px]" : "md:left-[316px] md:right-auto"
+            }`}
         >
           {activePanel === "color" && (
             <>
@@ -381,14 +388,13 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                       onSelectColor(c);
                     }}
                     style={{ backgroundColor: c }}
-                    className={`h-7 w-7 cursor-pointer rounded-full border-2 border-[var(--ml-surface)] shadow-[0_0_0_1px_var(--ml-border)] transition hover:scale-110 ${
-                      penColor.toLowerCase() === c.toLowerCase() ? "ring-2 ring-[var(--ml-primary)] ring-offset-1" : ""
-                    }`}
+                    className={`h-7 w-7 cursor-pointer rounded-full border-2 border-[var(--ml-surface)] shadow-[0_0_0_1px_var(--ml-border)] transition hover:scale-110 ${penColor.toLowerCase() === c.toLowerCase() ? "ring-2 ring-[var(--ml-primary)] ring-offset-1" : ""
+                      }`}
                     title={c}
                   />
                 ))}
               </div>
-              <canvas
+              <canvas data-hand-target=""
                 ref={wheelRef}
                 width={150}
                 height={150}
@@ -409,7 +415,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
               />
               <label className="flex flex-col gap-1 text-xs text-[var(--ml-muted)]">
                 Luminosité ({Math.round(brightness * 100)}%)
-                <input
+                <input data-hand-target=""
                   type="range"
                   min={20}
                   max={100}
@@ -432,7 +438,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-[var(--ml-muted)]">Récentes :</span>
                   {recentColors.map((c) => (
-                    <button
+                    <button data-hand-target=""
                       key={c}
                       type="button"
                       onClick={() => onSelectColor(c)}
@@ -450,7 +456,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
               <h4 className="m-0 flex items-center gap-2 text-sm font-bold text-[var(--ml-primary)]">
                 <Type className="h-4 w-4" /> Typographie
               </h4>
-              <select
+              <select data-hand-target=""
                 value={textFontFamily}
                 onChange={(e) => onChangeTextFontFamily(e.target.value)}
                 className="h-9 rounded-xl border border-[var(--ml-border)] bg-[var(--ml-surface)] px-2 text-xs text-[var(--ml-text)]"
@@ -463,44 +469,41 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
               </select>
               <div className="flex flex-wrap gap-1.5">
                 {[14, 18, 24, 32].map((sz) => (
-                  <button
+                  <button data-hand-target=""
                     key={sz}
                     type="button"
                     onClick={() => onChangeTextFontSize(sz)}
-                    className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-2.5 text-xs font-semibold ${
-                      textFontSize === sz
+                    className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-2.5 text-xs font-semibold ${textFontSize === sz
                         ? "ml-gradient-bg border-transparent"
                         : "border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)]"
-                    }`}
+                      }`}
                   >
                     {sz}
                   </button>
                 ))}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={onToggleTextBold}
-                  className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-3 text-xs font-bold ${
-                    textBold
+                  className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-3 text-xs font-bold ${textBold
                       ? "ml-gradient-bg border-transparent"
                       : "border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)]"
-                  }`}
+                    }`}
                 >
                   B
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={onToggleTextItalic}
-                  className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-3 text-xs italic ${
-                    textItalic
+                  className={`h-9 min-w-[38px] cursor-pointer rounded-xl border px-3 text-xs italic ${textItalic
                       ? "ml-gradient-bg border-transparent"
                       : "border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)]"
-                  }`}
+                    }`}
                 >
                   I
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onAddPostIt();
@@ -532,11 +535,10 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                       onToast(`Forme : ${sh.label}`);
                       onClose();
                     }}
-                    className={`flex h-10 cursor-pointer items-center justify-center gap-1 rounded-xl border text-xs font-semibold ${
-                      activeTool === sh.id
+                    className={`flex h-10 cursor-pointer items-center justify-center gap-1 rounded-xl border text-xs font-semibold ${activeTool === sh.id
                         ? "ml-gradient-bg border-transparent"
                         : "border-[var(--ml-border)] bg-[var(--ml-surface)] text-[var(--ml-text)] hover:border-[var(--ml-primary)]"
-                    }`}
+                      }`}
                     title={sh.label}
                   >
                     {sh.icon}
@@ -553,52 +555,49 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 <PenLine className="h-4 w-4" /> Dessin & Outils
               </h4>
               <div className="flex flex-wrap gap-1.5">
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onSelectTool("pen");
                     onChangeStrokeWidth(5);
                   }}
-                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${
-                    activeTool === "pen" && strokeWidth <= 8
+                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${activeTool === "pen" && strokeWidth <= 8
                       ? "ml-gradient-bg border-transparent"
                       : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                    }`}
                 >
                   Crayon
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onSelectTool("highlighter");
                     onChangeStrokeWidth(18);
                   }}
-                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${
-                    activeTool === "highlighter"
+                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${activeTool === "highlighter"
                       ? "ml-gradient-bg border-transparent"
                       : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                    }`}
                 >
                   Surligneur
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onSelectTool("pen");
                     onChangeStrokeWidth(2);
                   }}
-                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${
-                    activeTool === "pen" && strokeWidth <= 3
+                  className={`h-9 cursor-pointer rounded-xl border px-3 text-xs font-semibold ${activeTool === "pen" && strokeWidth <= 3
                       ? "ml-gradient-bg border-transparent"
                       : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                    }`}
                 >
                   Fin
                 </button>
               </div>
               <label className="flex flex-col gap-1 text-xs text-[var(--ml-muted)]">
                 Taille <b className="text-[var(--ml-text)]">{strokeWidth} px</b>
-                <input
+                <input data-hand-target=""
                   type="range"
                   min={1}
                   max={40}
@@ -608,36 +607,33 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 />
               </label>
               <div className="flex flex-wrap gap-1.5 pt-1">
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => onChangePenDashed(!penDashed)}
-                  className={`h-8 cursor-pointer rounded-xl border px-2.5 text-xs font-semibold ${
-                    penDashed ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                  className={`h-8 cursor-pointer rounded-xl border px-2.5 text-xs font-semibold ${penDashed ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
+                    }`}
                 >
                   {penDashed ? "Pointillé" : "Trait plein"}
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onSelectTool("select");
                     onClose();
                   }}
-                  className={`flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${
-                    activeTool === "select" ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                  className={`flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${activeTool === "select" ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
+                    }`}
                 >
                   <MousePointer2 className="h-3.5 w-3.5" /> Sélection
                 </button>
-                <button
+                <button data-hand-target=""
                   type="button"
                   onClick={() => {
                     onSelectTool("pan");
                     onClose();
                   }}
-                  className={`flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${
-                    activeTool === "pan" ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
-                  }`}
+                  className={`flex h-8 cursor-pointer items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${activeTool === "pan" ? "ml-gradient-bg border-transparent" : "border-[var(--ml-border)] bg-[var(--ml-surface)]"
+                    }`}
                 >
                   <Hand className="h-3.5 w-3.5" /> Déplacer
                 </button>
@@ -653,7 +649,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
               <p className="m-0 text-xs text-[var(--ml-muted)]">
                 Importez une image ou un PDF depuis votre ordinateur vers le tableau.
               </p>
-              <button
+              <button data-hand-target=""
                 type="button"
                 onClick={() => {
                   onTriggerImageUpload();
@@ -663,7 +659,7 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
               >
                 <Upload className="h-4 w-4" /> Importer une image
               </button>
-              <button
+              <button data-hand-target=""
                 type="button"
                 onClick={() => {
                   onTriggerPdfUpload();

@@ -111,8 +111,8 @@ export const SettingsPage: React.FC = () => {
               <Button variant="secondary" onClick={() => visionBridge.setMode("HAND_ML")}>
                 Tester Main ML
               </Button>
-              <Button variant="secondary" onClick={() => visionBridge.setMode("MARKER")}>
-                Tester Marqueur
+              <Button variant="secondary" onClick={() => visionBridge.setMode("REMOTE")}>
+                Tester Remote
               </Button>
               <Button variant="secondary" onClick={() => visionBridge.setMode("MOUSE")}>
                 Mode Souris

@@ -204,6 +204,11 @@ function buildSystemPrompt(context?: AiChatOptions["context"]): string {
 
 function formatHttpError(providerLabel: string, status: number, detail = ""): Error {
   if (status === 401 || status === 403) {
+    if (providerLabel === "Pollinations") {
+      return new Error(
+        `Accès refusé par Pollinations (${status}) depuis ce navigateur/origine. Essayez OpenRouter (gratuit), Groq ou Gemini avec votre clé dans ⚙️.`
+      );
+    }
     return new Error(`Clé API invalide ou refusée (${providerLabel}, ${status}). Vérifiez votre clé dans les réglages.`);
   }
   if (status === 429) {
@@ -569,10 +574,15 @@ export const AiService = {
       }
 
       // 3. Pollinations AI (gratuit, sans clé API requise)
-      // Tentative de streaming SSE ; si l'endpoint renvoie du texte brut, repli progressif simulé.
-      const res = await fetch("https://text.pollinations.ai/", {
+      // En dev local (localhost), passe par le proxy Vite (/api/pollinations) car Pollinations bloque Origin: localhost avec 403.
+      const isLocalDev =
+        typeof window !== "undefined" &&
+        (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+      const pollinationsUrl = isLocalDev ? "/api/pollinations/" : "https://text.pollinations.ai/";
+      let res = await fetch(pollinationsUrl, {
         method: "POST",
         signal,
+        referrerPolicy: "no-referrer",
         headers: {
           "Content-Type": "application/json",
           Accept: "text/event-stream, text/plain, */*",
@@ -586,6 +596,14 @@ export const AiService = {
           stream: true,
         }),
       });
+      if (res.status === 403 && !isLocalDev) {
+        const lastUser = [...history].reverse().find((m) => m.role === "user");
+        const compactPrompt = `${BASE_SYSTEM_PROMPT}\n\n${lastUser ? formatMessageTextWithAttachments(lastUser) : ""}`.slice(0, 1200);
+        res = await fetch(
+          `https://text.pollinations.ai/${encodeURIComponent(compactPrompt)}?model=openai`,
+          { method: "GET", signal, referrerPolicy: "no-referrer" }
+        );
+      }
       if (!res.ok) {
         throw formatHttpError("Pollinations", res.status);
       }

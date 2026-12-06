@@ -1058,7 +1058,7 @@ export const CameraStatusFloatingPanel: React.FC<{
         </div>
 
         <div className="flex gap-1.5 sc-action-group">
-          {(["HAND_ML", "MARKER", "MOUSE"] as VisionMode[]).map((m) => (
+          {(["HAND_ML", "REMOTE", "MOUSE"] as VisionMode[]).map((m) => (
             <Button
               key={m}
               size="sm"
@@ -1066,7 +1066,7 @@ export const CameraStatusFloatingPanel: React.FC<{
               className="flex-1 text-xs"
               onClick={() => onModeChange(m)}
             >
-              {m === "HAND_ML" ? "Main" : m === "MARKER" ? "Marqueur" : "Souris"}
+              {m === "HAND_ML" ? "Main" : m === "REMOTE" ? "Remote" : "Souris"}
             </Button>
           ))}
         </div>
@@ -1251,12 +1251,6 @@ export const AiFloatingPanel: React.FC<{
     setShowConfig(true);
     setShowHistory(false);
   }, [openSettingsTick]);
-
-  useEffect(() => {
-    return () => {
-      voice.stopSpeaking();
-    };
-  }, [voice.stopSpeaking]);
 
   const handleClosePanel = () => {
     voice.stopSpeaking();

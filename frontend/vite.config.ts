@@ -64,6 +64,20 @@ export default defineConfig({
     fs: {
       allow: [path.resolve(__dirname, "..")],
     },
+    proxy: {
+      "/api/pollinations": {
+        target: "https://text.pollinations.ai",
+        changeOrigin: true,
+        secure: false,
+        rewrite: (p) => p.replace(/^\/api\/pollinations/, ""),
+        configure: (proxy) => {
+          proxy.on("proxyReq", (proxyReq) => {
+            proxyReq.removeHeader("origin");
+            proxyReq.removeHeader("referer");
+          });
+        },
+      },
+    },
   },
   build: {
     outDir: "../web/app",

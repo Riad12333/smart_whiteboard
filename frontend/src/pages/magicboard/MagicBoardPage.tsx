@@ -213,12 +213,13 @@ export const MagicBoardPage: React.FC = () => {
   // Vision
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
   const handPenDownRef = useRef(false);
+  const remotePanLastRef = useRef<{ x: number; y: number } | null>(null);
+  const remoteActionStateRef = useRef<"idle" | "armed" | "drawing">("idle");
   const prevPinchRef = useRef(false);
 
   // Modals & AI
   const [textModalOpen, setTextModalOpen] = useState(false);
   const [textInput, setTextInput] = useState("");
-  const [editingSticky, setEditingSticky] = useState<{ id: string; text: string; bgColor: string } | null>(null);
   const [renamePageModal, setRenamePageModal] = useState(false);
   const [renamePageVal, setRenamePageVal] = useState("");
   const [deletePageConfirm, setDeletePageConfirm] = useState(false);
@@ -244,6 +245,8 @@ export const MagicBoardPage: React.FC = () => {
   });
   const [imageLoadTick, setImageLoadTick] = useState(0);
   const [selectedScreenPos, setSelectedScreenPos] = useState<{ x: number; y: number } | null>(null);
+  // Fixed MagicOrb placement: slightly inset from the lower-right edge.
+  // Deliberately ignore any older saved drag position so every launch uses this layout.
   const [orbPos, setOrbPos] = useState<{ x: number; y: number }>(() => {
     try {
       const raw = localStorage.getItem("sc_ml_orb_pos");
@@ -254,11 +257,12 @@ export const MagicBoardPage: React.FC = () => {
     } catch { }
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-    return { x: vw - 76, y: vh - 76 };
+    return { x: Math.max(16, vw - 190), y: Math.max(16, vh - 210) };
   });
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
   const [draggingOrb, setDraggingOrb] = useState(false);
   const orbDragRef = useRef<{ px: number; py: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const ignoreOrbClickRef = useRef(false);
   const [magicPenEnabled, setMagicPenEnabled] = useState(false);
   const [magicPenMode, setMagicPenMode] = useState<MagicPenMode>("clean");
   const [recentColors, setRecentColors] = useState<string[]>(["#6d4df2", "#3b82f6", "#ec4899", "#f59e0b", "#10b981"]);
@@ -567,28 +571,97 @@ export const MagicBoardPage: React.FC = () => {
     [pageIdx]
   );
 
-  // VisionBridge integration (Pinch, Spotlight, Remote LEFT_CLICK / RIGHT_CLICK)
+  // VisionBridge integration (Pinch mode, Remote mode, Spotlight)
   useEffect(() => {
     const unsubSnap = visionBridge.subscribe((snap) => {
       setVision(snap);
+
+      // MagicOrb is intentionally fixed in place. Pinch the centre button to close it.
+      if (radialOpen && snap.mode === "HAND_ML" && snap.pointer.pinching &&
+        snap.pointer.hoveredTarget?.dataset.action === "radial-close" &&
+        !prevPinchRef.current) {
+        setRadialOpen(false);
+      }
+
       if (snap.mode !== "MOUSE" && snap.pointer.detected) {
         setSpotlightPos({ x: snap.pointer.clientX, y: snap.pointer.clientY });
         const container = canvasWrapRef.current;
-        if (container && !snap.pointer.hoveredTarget) {
+        // Keep the pinch edge state in sync even while the hand is over UI.
+        // Otherwise opening MagicOrb can leave the canvas handler out of sync.
+        const wasPinching = prevPinchRef.current;
+        prevPinchRef.current = snap.pointer.pinching;
+
+        // Never start or extend a canvas stroke while MagicOrb is open.
+        if (container && !radialOpen && !snap.pointer.hoveredTarget) {
           const rect = container.getBoundingClientRect();
           const pos = viewportToCanvas(snap.pointer.clientX, snap.pointer.clientY, rect, rect.width, rect.height);
           const world = toWorldPoint(pos.u, pos.v);
-          if (snap.pointer.pinching && !prevPinchRef.current && pos.insideCanvas) {
+
+          if (snap.mode === "REMOTE") {
+            // The remote's upper button toggles pen-down on the empty canvas.
+            // While pen-down, moving the hand extends the stroke continuously.
+            if (handPenDownRef.current && pos.insideCanvas) {
+              if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
+                extendStrokeAt(world.x, world.y);
+              } else if (tool === "pan" && remotePanLastRef.current) {
+                const dx = pos.u - remotePanLastRef.current.x;
+                const dy = pos.v - remotePanLastRef.current.y;
+                setStagePos((current) => ({ x: current.x + dx, y: current.y + dy }));
+                remotePanLastRef.current = { x: pos.u, y: pos.v };
+              }
+            }
+          } else if (snap.pointer.pinching && !wasPinching && pos.insideCanvas) {
             beginStrokeAt(world.x, world.y);
-          } else if ((snap.pointer.pinching || handPenDownRef.current) && pos.insideCanvas) {
+          } else if (snap.mode === "HAND_ML" && snap.pointer.pinching && pos.insideCanvas) {
+            // Main mode is strictly pinch-to-draw. Remote pen state must never
+            // keep a stroke alive after switching back to hand mode.
             extendStrokeAt(world.x, world.y);
-          } else if (!snap.pointer.pinching && prevPinchRef.current) {
+          } else if (!snap.pointer.pinching && wasPinching) {
             setIsDrawing(false);
           }
-          prevPinchRef.current = snap.pointer.pinching;
+        } else if (!snap.pointer.pinching && wasPinching) {
+          setIsDrawing(false);
         }
       }
     });
+
+    // Finish a remote drawing or panning action and apply Magic Pen processing.
+    const releaseRemotePen = () => {
+      if (!handPenDownRef.current) {
+        remoteActionStateRef.current = "idle";
+        remotePanLastRef.current = null;
+        return;
+      }
+
+      handPenDownRef.current = false;
+      remotePanLastRef.current = null;
+      remoteActionStateRef.current = "idle";
+      setIsDrawing(false);
+
+      if (
+        magicPenEnabled &&
+        tool === "pen" &&
+        (magicPenMode === "clean" || magicPenMode === "complete")
+      ) {
+        const last = currentPage.objects[currentPage.objects.length - 1];
+        if (
+          last &&
+          last.kind === "stroke" &&
+          last.tool === "pen" &&
+          last.points.length >= 6
+        ) {
+          const { obj: converted, label } = processMagicStroke(last, magicPenMode);
+          setPages((prev) =>
+            prev.map((page, i) =>
+              i === pageIdx
+                ? { ...page, objects: [...page.objects.slice(0, -1), converted] }
+                : page
+            )
+          );
+          if (converted.kind === "shape") showToast(label);
+        }
+      }
+    };
 
     const unsubRemote = visionBridge.onRemoteAction((event, snap) => {
       if (presentationMode) {
@@ -596,7 +669,11 @@ export const MagicBoardPage: React.FC = () => {
         else if (event === "RIGHT_CLICK") setPageIdx((i) => Math.max(0, i - 1));
         return;
       }
+
       if (event === "LEFT_CLICK") {
+        // Hovered interface targets and the Magic Orb are handled by visionBridge.
+        if (snap.pointer.hoveredTarget || radialOpen) return;
+
         const container = canvasWrapRef.current;
         if (!container) return;
         const rect = container.getBoundingClientRect();
@@ -605,32 +682,101 @@ export const MagicBoardPage: React.FC = () => {
         const pos = viewportToCanvas(cx, cy, rect, rect.width, rect.height);
         if (!pos.insideCanvas) return;
 
-        if (!handPenDownRef.current) {
-          handPenDownRef.current = true;
-          const world = toWorldPoint(pos.u, pos.v);
-          beginStrokeAt(world.x, world.y);
-          showToast("Stylo posé (Télécommande)");
-        } else {
-          handPenDownRef.current = false;
-          setIsDrawing(false);
-          showToast("Stylo levé");
+        const world = toWorldPoint(pos.u, pos.v);
+        const continuousTool =
+          tool === "pen" || tool === "highlighter" || tool === "eraser" || tool === "pan";
+
+        // Continuous tools: first press arms, second starts, third stops.
+        if (continuousTool) {
+          if (remoteActionStateRef.current === "idle") {
+            remoteActionStateRef.current = "armed";
+            showToast("Positionnez le pointeur, puis appuyez pour commencer");
+            return;
+          }
+
+          if (remoteActionStateRef.current === "armed") {
+            remoteActionStateRef.current = "drawing";
+            handPenDownRef.current = true;
+            if (tool === "pan") {
+              remotePanLastRef.current = { x: pos.u, y: pos.v };
+            } else {
+              beginStrokeAt(world.x, world.y);
+            }
+            showToast("Action démarrée — appuyez encore pour arrêter");
+            return;
+          }
+
+          releaseRemotePen();
+          showToast("Action arrêtée");
+          return;
+        }
+
+        // One-shot tools: first press arms, second executes at the current pointer.
+        if (remoteActionStateRef.current === "idle") {
+          remoteActionStateRef.current = "armed";
+          showToast("Pointez l'endroit souhaité, puis confirmez");
+          return;
+        }
+        remoteActionStateRef.current = "idle";
+
+        if (["rect", "circle", "triangle", "line", "arrow"].includes(tool)) {
+          const shape: CanvasObject = {
+            id: `shp-${Date.now()}`,
+            kind: "shape",
+            shapeType: tool as "rect" | "circle" | "triangle" | "line" | "arrow",
+            x: world.x,
+            y: world.y,
+            width: 140,
+            height: 90,
+            stroke: penColor,
+            strokeWidth: 3,
+          };
+          commitObjects([...currentPage.objects, shape]);
+          setTool("select");
+          setSelectedId(shape.id);
+        } else if (tool === "sticky") {
+          const sticky: CanvasObject = {
+            id: `stk-${Date.now()}`,
+            kind: "sticky",
+            x: world.x,
+            y: world.y,
+            width: 210,
+            height: 140,
+            text: "Note de cours...",
+            bgColor: "#FEF3C7",
+          };
+          commitObjects([...currentPage.objects, sticky]);
+          setTool("select");
+          setSelectedId(sticky.id);
+        } else if (tool === "text") {
+          setTextInput("");
+          setTextModalOpen(true);
+        } else if (tool === "select") {
+          const layer = layerRef.current;
+          const hit = layer?.getIntersection({ x: pos.u, y: pos.v });
+          let node: Konva.Node | null = hit ?? null;
+          while (node && !node.id()) node = node.getParent();
+          setSelectedId(node?.id() || null);
+        } else if (tool === "spotlight") {
+          setSpotlightOn((value) => !value);
         }
       } else if (event === "RIGHT_CLICK") {
-        if (handPenDownRef.current) {
-          handPenDownRef.current = false;
-          setIsDrawing(false);
-          showToast("Stylo levé");
-        } else {
-          handleUndo();
-        }
+        // Lower remote button remains Undo.
+        if (handPenDownRef.current) releaseRemotePen();
+        else remoteActionStateRef.current = "idle";
+        handleUndo();
       }
     });
+
+    // Safety stop if the browser loses focus; key-up no longer ends drawing.
+    window.addEventListener("blur", releaseRemotePen);
 
     return () => {
       unsubSnap();
       unsubRemote();
+      window.removeEventListener("blur", releaseRemotePen);
     };
-  }, [beginStrokeAt, extendStrokeAt, handleUndo, pages.length, presentationMode, showToast, toWorldPoint]);
+  }, [beginStrokeAt, commitObjects, currentPage.objects, extendStrokeAt, handleUndo, magicPenEnabled, magicPenMode, pageIdx, pages.length, penColor, presentationMode, radialOpen, showToast, toWorldPoint, tool]);
 
   const handleStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
     const stage = e.target.getStage();
@@ -805,7 +951,7 @@ export const MagicBoardPage: React.FC = () => {
 
   const handleVisionModeChange = async (nextMode: VisionMode) => {
     const res = await visionBridge.setMode(nextMode);
-    if (nextMode === "MARKER") setAccent("blue");
+    if (nextMode === "REMOTE") setAccent("blue");
     else setAccent("emerald");
     showToast(res.message);
   };
@@ -1269,8 +1415,8 @@ export const MagicBoardPage: React.FC = () => {
                         showToast(`${mp.label} activé`);
                       }}
                       className={`sc-transition flex cursor-pointer flex-col items-start rounded-[14px] px-3 py-1.5 text-left ${magicPenMode === mp.id
-                          ? "ml-gradient-bg"
-                          : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                        ? "ml-gradient-bg"
+                        : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
                         }`}
                     >
                       <span className="text-xs font-semibold leading-tight">{mp.label}</span>
@@ -1338,772 +1484,776 @@ export const MagicBoardPage: React.FC = () => {
                 </h1>
               </div>
             )}
-          <Stage
-            ref={stageRef}
-            width={stageSize.width}
-            height={stageSize.height}
-            scaleX={stageScale}
-            scaleY={stageScale}
-            x={stagePos.x}
-            y={stagePos.y}
-            draggable={tool === "pan"}
-            onDragEnd={(e) => {
-              if (tool === "pan") setStagePos({ x: e.target.x(), y: e.target.y() });
-            }}
-            onMouseDown={handleStageMouseDown}
-            onMouseMove={handleStageMouseMove}
-            onMouseUp={handleStageMouseUp}
-            onTouchStart={handleStageMouseDown}
-            onTouchMove={handleStageMouseMove}
-            onTouchEnd={handleStageMouseUp}
-          >
-            <Layer ref={layerRef}>
-              {gridLines}
-              {currentPage.objects.map((obj) => {
-                if (obj.kind === "stroke") {
-                  const isGlow = obj.magicEffect === "glow";
-                  const isRainbow = obj.magicEffect === "rainbow";
-                  return (
-                    <Line
-                      key={obj.id}
-                      id={obj.id}
-                      points={obj.points}
-                      stroke={isRainbow ? undefined : obj.color}
-                      strokeLinearGradientStartPoint={isRainbow ? { x: obj.points[0] ?? 0, y: obj.points[1] ?? 0 } : undefined}
-                      strokeLinearGradientEndPoint={
-                        isRainbow
-                          ? {
-                            x: obj.points[obj.points.length - 2] ?? 200,
-                            y: obj.points[obj.points.length - 1] ?? 200,
-                          }
-                          : undefined
-                      }
-                      strokeLinearGradientColorStops={
-                        isRainbow
-                          ? [0, "#6d4df2", 0.25, "#3b82f6", 0.5, "#10b981", 0.75, "#f59e0b", 1, "#ec4899"]
-                          : undefined
-                      }
-                      shadowColor={isGlow ? obj.color : undefined}
-                      shadowBlur={isGlow ? 18 : 0}
-                      shadowOpacity={isGlow ? 0.85 : 0}
-                      strokeWidth={obj.strokeWidth}
-                      opacity={obj.opacity}
-                      dash={obj.dash}
-                      tension={0.4}
-                      lineCap="round"
-                      lineJoin="round"
-                      x={obj.x ?? 0}
-                      y={obj.y ?? 0}
-                      rotation={obj.rotation ?? 0}
-                      hitStrokeWidth={18}
-                      draggable={tool === "select" && !obj.locked}
-                      globalCompositeOperation={obj.tool === "eraser" ? "destination-out" : "source-over"}
-                      onMouseDown={() => {
-                        if (tool === "select") setSelectedId(obj.id);
-                      }}
-                      onTouchStart={() => {
-                        if (tool === "select") setSelectedId(obj.id);
-                      }}
-                      onDblClick={() => {
-                        setTool("select");
-                        setSelectedId(obj.id);
-                      }}
-                      onDblTap={() => {
-                        setTool("select");
-                        setSelectedId(obj.id);
-                      }}
-                      onClick={() => {
-                        if (tool === "eraser") {
-                          commitObjects(currentPage.objects.filter((o) => o.id !== obj.id));
-                        } else if (tool === "select") {
-                          setSelectedId(obj.id);
+            <Stage
+              ref={stageRef}
+              width={stageSize.width}
+              height={stageSize.height}
+              scaleX={stageScale}
+              scaleY={stageScale}
+              x={stagePos.x}
+              y={stagePos.y}
+              draggable={tool === "pan"}
+              onDragEnd={(e) => {
+                if (tool === "pan") setStagePos({ x: e.target.x(), y: e.target.y() });
+              }}
+              onMouseDown={handleStageMouseDown}
+              onMouseMove={handleStageMouseMove}
+              onMouseUp={handleStageMouseUp}
+              onTouchStart={handleStageMouseDown}
+              onTouchMove={handleStageMouseMove}
+              onTouchEnd={handleStageMouseUp}
+            >
+              <Layer ref={layerRef}>
+                {gridLines}
+                {currentPage.objects.map((obj) => {
+                  if (obj.kind === "stroke") {
+                    const isGlow = obj.magicEffect === "glow";
+                    const isRainbow = obj.magicEffect === "rainbow";
+                    return (
+                      <Line
+                        key={obj.id}
+                        id={obj.id}
+                        points={obj.points}
+                        stroke={isRainbow ? undefined : obj.color}
+                        strokeLinearGradientStartPoint={isRainbow ? { x: obj.points[0] ?? 0, y: obj.points[1] ?? 0 } : undefined}
+                        strokeLinearGradientEndPoint={
+                          isRainbow
+                            ? {
+                              x: obj.points[obj.points.length - 2] ?? 200,
+                              y: obj.points[obj.points.length - 1] ?? 200,
+                            }
+                            : undefined
                         }
-                      }}
-                      onDragStart={() => handleObjectDragStart(obj.id)}
-                      onDragMove={handleObjectDragMove}
-                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                    />
-                  );
-                }
-                if (obj.kind === "shape") {
-                  const selectObj = () => {
-                    if (tool === "select") setSelectedId(obj.id);
-                  };
-                  const quickSelect = () => {
-                    setTool("select");
-                    setSelectedId(obj.id);
-                  };
-                  const common = {
-                    id: obj.id,
-                    x: obj.x,
-                    y: obj.y,
-                    rotation: obj.rotation ?? 0,
-                    stroke: obj.stroke,
-                    strokeWidth: obj.strokeWidth,
-                    draggable: tool === "select" && !obj.locked,
-                    onMouseDown: selectObj,
-                    onTouchStart: selectObj,
-                    onClick: selectObj,
-                    onTap: selectObj,
-                    onDblClick: quickSelect,
-                    onDblTap: quickSelect,
-                    onDragStart: () => handleObjectDragStart(obj.id),
-                    onDragMove: handleObjectDragMove,
-                    onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => handleObjectDragEnd(obj.id, e),
-                    onTransformEnd: (e: Konva.KonvaEventObject<Event>) => handleObjectTransformEnd(obj, e.target),
-                  };
-                  if (obj.shapeType === "rect") return <Rect key={obj.id} {...common} width={obj.width} height={obj.height} cornerRadius={10} />;
-                  if (obj.shapeType === "circle") return <Circle key={obj.id} {...common} radius={obj.width / 2} />;
-                  if (obj.shapeType === "triangle") return <RegularPolygon key={obj.id} {...common} sides={3} radius={obj.width / 2} />;
-                  if (obj.shapeType === "line") return <Line key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} lineCap="round" />;
-                  return <Arrow key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} fill={obj.stroke} />;
-                }
-                if (obj.kind === "text") {
-                  const selectObj = () => {
-                    if (tool === "select") setSelectedId(obj.id);
-                  };
-                  const quickSelect = () => {
-                    setTool("select");
-                    setSelectedId(obj.id);
-                  };
-                  return (
-                    <KonvaText
-                      key={obj.id}
-                      id={obj.id}
-                      x={obj.x}
-                      y={obj.y}
-                      rotation={obj.rotation ?? 0}
-                      text={obj.text}
-                      fontSize={obj.fontSize}
-                      fontFamily={obj.fontFamily ?? "Inter, sans-serif"}
-                      fontStyle={obj.fontStyle}
-                      fill={obj.fill}
-                      draggable={tool === "select"}
-                      onMouseDown={selectObj}
-                      onTouchStart={selectObj}
-                      onClick={selectObj}
-                      onTap={selectObj}
-                      onDblClick={quickSelect}
-                      onDblTap={quickSelect}
-                      onDragStart={() => handleObjectDragStart(obj.id)}
-                      onDragMove={handleObjectDragMove}
-                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                    />
-                  );
-                }
-                if (obj.kind === "sticky") {
-                  const selectObj = () => {
-                    if (tool === "select") setSelectedId(obj.id);
-                  };
-                  const openStickyEditor = () => {
-                    setTool("select");
-                    setSelectedId(obj.id);
-                    setEditingSticky({ id: obj.id, text: obj.text, bgColor: obj.bgColor });
-                  };
-                  return (
-                    <Group
-                      key={obj.id}
-                      id={obj.id}
-                      x={obj.x}
-                      y={obj.y}
-                      clipX={0}
-                      clipY={0}
-                      clipWidth={obj.width}
-                      clipHeight={obj.height}
-                      rotation={obj.rotation ?? 0}
-                      draggable={tool === "select"}
-                      onMouseDown={selectObj}
-                      onTouchStart={selectObj}
-                      onClick={selectObj}
-                      onTap={selectObj}
-                      onDblClick={openStickyEditor}
-                      onDblTap={openStickyEditor}
-                      onDragStart={() => handleObjectDragStart(obj.id)}
-                      onDragMove={handleObjectDragMove}
-                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                    >
-                      <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={14} shadowBlur={12} shadowOpacity={0.14} />
-                      <KonvaText text={obj.text} x={16} y={16} width={obj.width - 32} fontSize={15} lineHeight={1.4} fill="#0F172A" />
-                    </Group>
-                  );
-                }
-                if (obj.kind === "image") {
-                  return (
-                    <CanvasImageNode
-                      key={obj.id}
-                      obj={obj}
-                      draggable={tool === "select"}
-                      onSelect={() => {
-                        if (tool === "select") setSelectedId(obj.id);
-                      }}
-                      onDblSelect={() => {
-                        setTool("select");
-                        setSelectedId(obj.id);
-                      }}
-                      onImageLoaded={() => setImageLoadTick((t) => t + 1)}
-                      onDragStart={() => handleObjectDragStart(obj.id)}
-                      onDragMove={handleObjectDragMove}
-                      onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
-                      onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
-                    />
-                  );
-                }
-                return null;
-              })}
-              <Transformer
-                ref={trRef}
-                rotateEnabled
-                keepRatio={false}
-                padding={6}
-                onTransform={updateSelectedScreenPos}
-                borderStroke="#6d4df2"
-                borderStrokeWidth={2}
-                anchorStroke="#6d4df2"
-                anchorFill="#FFFFFF"
-                anchorSize={10}
-                anchorCornerRadius={3}
-                boundBoxFunc={(oldBox, newBox) => (newBox.width < 20 || newBox.height < 20 ? oldBox : newBox)}
-              />
-            </Layer>
-          </Stage>
+                        strokeLinearGradientColorStops={
+                          isRainbow
+                            ? [0, "#6d4df2", 0.25, "#3b82f6", 0.5, "#10b981", 0.75, "#f59e0b", 1, "#ec4899"]
+                            : undefined
+                        }
+                        shadowColor={isGlow ? obj.color : undefined}
+                        shadowBlur={isGlow ? 18 : 0}
+                        shadowOpacity={isGlow ? 0.85 : 0}
+                        strokeWidth={obj.strokeWidth}
+                        opacity={obj.opacity}
+                        dash={obj.dash}
+                        tension={0.4}
+                        lineCap="round"
+                        lineJoin="round"
+                        x={obj.x ?? 0}
+                        y={obj.y ?? 0}
+                        rotation={obj.rotation ?? 0}
+                        hitStrokeWidth={18}
+                        draggable={tool === "select" && !obj.locked}
+                        globalCompositeOperation={obj.tool === "eraser" ? "destination-out" : "source-over"}
+                        onMouseDown={() => {
+                          if (tool === "select") setSelectedId(obj.id);
+                        }}
+                        onTouchStart={() => {
+                          if (tool === "select") setSelectedId(obj.id);
+                        }}
+                        onDblClick={() => {
+                          setTool("select");
+                          setSelectedId(obj.id);
+                        }}
+                        onDblTap={() => {
+                          setTool("select");
+                          setSelectedId(obj.id);
+                        }}
+                        onClick={() => {
+                          if (tool === "eraser") {
+                            commitObjects(currentPage.objects.filter((o) => o.id !== obj.id));
+                          } else if (tool === "select") {
+                            setSelectedId(obj.id);
+                          }
+                        }}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                      />
+                    );
+                  }
+                  if (obj.kind === "shape") {
+                    const selectObj = () => {
+                      if (tool === "select") setSelectedId(obj.id);
+                    };
+                    const quickSelect = () => {
+                      setTool("select");
+                      setSelectedId(obj.id);
+                    };
+                    const common = {
+                      id: obj.id,
+                      x: obj.x,
+                      y: obj.y,
+                      rotation: obj.rotation ?? 0,
+                      stroke: obj.stroke,
+                      strokeWidth: obj.strokeWidth,
+                      draggable: tool === "select" && !obj.locked,
+                      onMouseDown: selectObj,
+                      onTouchStart: selectObj,
+                      onClick: selectObj,
+                      onTap: selectObj,
+                      onDblClick: quickSelect,
+                      onDblTap: quickSelect,
+                      onDragStart: () => handleObjectDragStart(obj.id),
+                      onDragMove: handleObjectDragMove,
+                      onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => handleObjectDragEnd(obj.id, e),
+                      onTransformEnd: (e: Konva.KonvaEventObject<Event>) => handleObjectTransformEnd(obj, e.target),
+                    };
+                    if (obj.shapeType === "rect") return <Rect key={obj.id} {...common} width={obj.width} height={obj.height} cornerRadius={10} />;
+                    if (obj.shapeType === "circle") return <Circle key={obj.id} {...common} radius={obj.width / 2} />;
+                    if (obj.shapeType === "triangle") return <RegularPolygon key={obj.id} {...common} sides={3} radius={obj.width / 2} />;
+                    if (obj.shapeType === "line") return <Line key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} lineCap="round" />;
+                    return <Arrow key={obj.id} {...common} points={[0, 0, obj.width, obj.height]} fill={obj.stroke} />;
+                  }
+                  if (obj.kind === "text") {
+                    const selectObj = () => {
+                      if (tool === "select") setSelectedId(obj.id);
+                    };
+                    const quickSelect = () => {
+                      setTool("select");
+                      setSelectedId(obj.id);
+                    };
+                    return (
+                      <KonvaText
+                        key={obj.id}
+                        id={obj.id}
+                        x={obj.x}
+                        y={obj.y}
+                        rotation={obj.rotation ?? 0}
+                        text={obj.text}
+                        fontSize={obj.fontSize}
+                        fontFamily={obj.fontFamily ?? "Inter, sans-serif"}
+                        fontStyle={obj.fontStyle}
+                        fill={obj.fill}
+                        draggable={tool === "select"}
+                        onMouseDown={selectObj}
+                        onTouchStart={selectObj}
+                        onClick={selectObj}
+                        onTap={selectObj}
+                        onDblClick={quickSelect}
+                        onDblTap={quickSelect}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                      />
+                    );
+                  }
+                  if (obj.kind === "sticky") {
+                    const selectObj = () => {
+                      if (tool === "select") setSelectedId(obj.id);
+                    };
+                    const quickSelect = () => {
+                      setTool("select");
+                      setSelectedId(obj.id);
+                    };
+                    return (
+                      <Group
+                        key={obj.id}
+                        id={obj.id}
+                        x={obj.x}
+                        y={obj.y}
+                        rotation={obj.rotation ?? 0}
+                        draggable={tool === "select"}
+                        onMouseDown={selectObj}
+                        onTouchStart={selectObj}
+                        onClick={selectObj}
+                        onTap={selectObj}
+                        onDblClick={quickSelect}
+                        onDblTap={quickSelect}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                      >
+                        <Rect width={obj.width} height={obj.height} fill={obj.bgColor} cornerRadius={12} shadowBlur={10} shadowOpacity={0.12} />
+                        <KonvaText text={obj.text} x={14} y={14} width={obj.width - 28} fontSize={15} lineHeight={1.35} fill="#0F172A" />
+                      </Group>
+                    );
+                  }
+                  if (obj.kind === "image") {
+                    return (
+                      <CanvasImageNode
+                        key={obj.id}
+                        obj={obj}
+                        draggable={tool === "select"}
+                        onSelect={() => {
+                          if (tool === "select") setSelectedId(obj.id);
+                        }}
+                        onDblSelect={() => {
+                          setTool("select");
+                          setSelectedId(obj.id);
+                        }}
+                        onImageLoaded={() => setImageLoadTick((t) => t + 1)}
+                        onDragStart={() => handleObjectDragStart(obj.id)}
+                        onDragMove={handleObjectDragMove}
+                        onDragEnd={(e) => handleObjectDragEnd(obj.id, e)}
+                        onTransformEnd={(e) => handleObjectTransformEnd(obj, e.target)}
+                      />
+                    );
+                  }
+                  return null;
+                })}
+                <Transformer
+                  ref={trRef}
+                  rotateEnabled
+                  keepRatio={false}
+                  padding={6}
+                  onTransform={updateSelectedScreenPos}
+                  borderStroke="#6d4df2"
+                  borderStrokeWidth={2}
+                  anchorStroke="#6d4df2"
+                  anchorFill="#FFFFFF"
+                  anchorSize={10}
+                  anchorCornerRadius={3}
+                  boundBoxFunc={(oldBox, newBox) => (newBox.width < 20 || newBox.height < 20 ? oldBox : newBox)}
+                />
+              </Layer>
+            </Stage>
 
-          {/* BOUTON SUPPRIMER 3D FLOTTANT QUI SUIT L'ÉLÉMENT SÉLECTIONNÉ */}
-          {!presentationMode && (selectedId || isDraggingObj) && (
+            {/* BOUTON SUPPRIMER 3D FLOTTANT QUI SUIT L'ÉLÉMENT SÉLECTIONNÉ */}
+            {!presentationMode && (selectedId || isDraggingObj) && (
+              <button
+                ref={trashRef}
+                type="button"
+                data-hand-target=""
+                data-action="canvas:trash"
+                aria-label="Supprimer l'élément sélectionné"
+                onClick={() => {
+                  if (!selectedId) return;
+                  commitObjects(currentPage.objects.filter((o) => o.id !== selectedId));
+                  setSelectedId(null);
+                  setSelectedScreenPos(null);
+                  showToast("Élément supprimé");
+                }}
+                style={{
+                  transform: selectedScreenPos
+                    ? `translate3d(${selectedScreenPos.x}px, ${selectedScreenPos.y}px, 0) translateX(-50%) ${trashHover ? "scale(1.18)" : isDraggingObj ? "scale(1.06)" : "scale(1)"
+                    }`
+                    : "translate3d(calc(100vw - 170px), calc(100vh - 120px), 0)",
+                  transition: isDraggingObj
+                    ? "box-shadow 180ms ease, filter 180ms ease"
+                    : "transform 340ms var(--ease-spring), box-shadow 220ms ease",
+                  boxShadow: trashHover
+                    ? "0 14px 32px rgba(225, 29, 72, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.45)"
+                    : "0 12px 28px rgba(225, 29, 72, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.4)",
+                }}
+                className={`fixed left-0 top-0 z-40 flex cursor-pointer select-none items-center gap-2 rounded-full border border-white/35 bg-gradient-to-br from-rose-500 via-red-500 to-rose-700 px-4 py-2.5 text-xs font-bold text-white backdrop-blur-md ${trashHover ? "animate-pulse" : "hover:brightness-110"
+                  }`}
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>{isDraggingObj ? "Relâcher ici" : "Supprimer"}</span>
+              </button>
+            )}
+
+          </div>
+
+          {/* ==================== MAGIC LIGHT BOTTOM CAPSULE, CHIPS & MAGIC ORB ==================== */}
+          {!presentationMode && (
+            <>
+              {/* PageChip (bottom-left) */}
+              <div className="ml-surface fixed bottom-4 left-4 z-30 flex items-center gap-1.5 rounded-[22px] px-2.5 py-1.5">
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="page:prev"
+                  onClick={() => {
+                    const next = Math.max(0, pageIdx - 1);
+                    setPageIdx(next);
+                    showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
+                  }}
+                  disabled={pageIdx === 0}
+                  aria-label="Page précédente"
+                  className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="px-1 text-xs font-bold tabular-nums text-[var(--ml-text)]">
+                  {pageIdx + 1} / {pages.length}
+                </span>
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="page:next"
+                  onClick={() => {
+                    const next = Math.min(pages.length - 1, pageIdx + 1);
+                    setPageIdx(next);
+                    showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
+                  }}
+                  disabled={pageIdx === pages.length - 1}
+                  aria-label="Page suivante"
+                  className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="page:add"
+                  onClick={() => {
+                    const nextIdx = pages.length;
+                    setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
+                    setPageIdx(nextIdx);
+                    showToast(`Page ${nextIdx + 1} créée`);
+                  }}
+                  aria-label="Nouvelle page"
+                  title="Nouvelle page"
+                  className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-primary)] transition hover:bg-[var(--ml-border)]/40"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* BottomCapsule (bottom-center: Documents, Mode Double, Spotlight, Présentation + Masquer 3D) */}
+              <div
+                className={`ml-glass ml-3d-bottom fixed bottom-4 left-1/2 z-30 flex max-w-[calc(100%-32px)] items-center gap-1.5 overflow-x-auto rounded-[30px] p-2 ${bottomBarHidden ? "ml-hidden" : "ml-visible"
+                  }`}
+              >
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:documents"
+                  onClick={() => setOpenLibrary(!openLibrary)}
+                  title="Documents"
+                  className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${openLibrary ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                    }`}
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span className="hidden sm:inline">Documents</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:split"
+                  onClick={() => setSplitView(!splitView)}
+                  title="Mode Double"
+                  className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${splitView ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                    }`}
+                >
+                  <Columns2 className="h-4 w-4" />
+                  <span className="hidden sm:inline">Mode Double</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:spotlight"
+                  onClick={() => setSpotlightOn(!spotlightOn)}
+                  title="Spotlight"
+                  className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                    }`}
+                >
+                  <Focus className="h-4 w-4" />
+                  <span className="hidden sm:inline">Spotlight</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:presentation"
+                  onClick={() => {
+                    setRadialOpen(false);
+                    setOpenLibrary(false);
+                    setPresentationMode(true);
+                    document.documentElement.requestFullscreen?.().catch(() => { });
+                  }}
+                  title="Présentation"
+                  className="ml-gradient-bg sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold"
+                >
+                  <Play className="h-4 w-4" />
+                  <span className="hidden sm:inline">Présentation</span>
+                </button>
+
+                <span className="mx-0.5 h-6 w-px bg-[var(--ml-border)]" />
+
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:hide-bottom"
+                  onClick={() => setBottomBarHidden(true)}
+                  title="Masquer la barre du bas (H)"
+                  className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ml-muted)] transition hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-primary)]"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* 3D Crystal Bottom Pill to summon BottomCapsule */}
+              {bottomBarHidden && (
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="dock:show-bottom"
+                  onClick={() => setBottomBarHidden(false)}
+                  title="Afficher la barre du bas (H)"
+                  className="ml-edge-pill ml-animate-up fixed bottom-0 left-1/2 z-30 flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-t-[20px] border-b-0 px-5 text-xs font-semibold text-[var(--ml-primary)]"
+                >
+                  <ChevronUp className="h-4 w-4" />
+                  <span>Outils</span>
+                </button>
+              )}
+
+              {/* ZoomChip (bottom-right, next to MagicOrb) */}
+              <div className="ml-surface fixed bottom-4 right-[90px] z-30 hidden items-center gap-1 rounded-[22px] px-2.5 py-1.5 md:flex">
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="zoom:out"
+                  onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))}
+                  aria-label="Zoom -"
+                  className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStageScale(1);
+                    setStagePos({ x: 0, y: 0 });
+                  }}
+                  title="Réinitialiser le zoom"
+                  className="cursor-pointer px-1.5 text-xs font-bold tabular-nums text-[var(--ml-text)]"
+                >
+                  {Math.round(stageScale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  data-hand-target=""
+                  data-action="zoom:in"
+                  onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))}
+                  aria-label="Zoom +"
+                  className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* MagicOrb (3D draggable anywhere on the board; available in Edition & Presentation) */}
+          {!radialOpen && (
             <button
-              ref={trashRef}
               type="button"
               data-hand-target=""
-              data-action="canvas:trash"
-              aria-label="Supprimer l'élément sélectionné"
-              onClick={() => {
-                if (!selectedId) return;
-                commitObjects(currentPage.objects.filter((o) => o.id !== selectedId));
-                setSelectedId(null);
-                setSelectedScreenPos(null);
-                showToast("Élément supprimé");
+              data-action="magic:orb"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                orbDragRef.current = {
+                  px: e.clientX,
+                  py: e.clientY,
+                  ox: orbPos.x,
+                  oy: orbPos.y,
+                  moved: false,
+                };
+                setDraggingOrb(true);
+              }}
+              onPointerMove={(e) => {
+                const st = orbDragRef.current;
+                if (!st) return;
+                const dx = e.clientX - st.px;
+                const dy = e.clientY - st.py;
+                if (Math.hypot(dx, dy) > 6) st.moved = true;
+                if (st.moved) {
+                  const vw = window.innerWidth;
+                  const vh = window.innerHeight;
+                  setOrbPos({
+                    x: Math.max(12, Math.min(vw - 72, st.ox + dx)),
+                    y: Math.max(12, Math.min(vh - 72, st.oy + dy)),
+                  });
+                }
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                const st = orbDragRef.current;
+                orbDragRef.current = null;
+                setDraggingOrb(false);
+                if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                if (st?.moved) {
+                  ignoreOrbClickRef.current = true;
+                  try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(orbPos)); } catch { }
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (ignoreOrbClickRef.current) {
+                  ignoreOrbClickRef.current = false;
+                  return;
+                }
+                setRadialInitialPanel(null);
+                setRadialPos({ x: orbPos.x + 30, y: orbPos.y + 30 });
+                setRadialOpen(true);
               }}
               style={{
-                transform: selectedScreenPos
-                  ? `translate3d(${selectedScreenPos.x}px, ${selectedScreenPos.y}px, 0) translateX(-50%) ${trashHover ? "scale(1.18)" : isDraggingObj ? "scale(1.06)" : "scale(1)"
-                  }`
-                  : "translate3d(calc(100vw - 170px), calc(100vh - 120px), 0)",
-                transition: isDraggingObj
-                  ? "box-shadow 180ms ease, filter 180ms ease"
-                  : "transform 340ms var(--ease-spring), box-shadow 220ms ease",
-                boxShadow: trashHover
-                  ? "0 14px 32px rgba(225, 29, 72, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.45)"
-                  : "0 12px 28px rgba(225, 29, 72, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.4)",
+                left: `${orbPos.x}px`,
+                top: `${orbPos.y}px`,
+                transform: draggingOrb ? "scale(1.14)" : undefined,
+                transition: draggingOrb
+                  ? "box-shadow 180ms ease"
+                  : "left 300ms var(--ease-spring), top 300ms var(--ease-spring), transform 220ms var(--ease-spring)",
               }}
-              className={`fixed left-0 top-0 z-40 flex cursor-pointer select-none items-center gap-2 rounded-full border border-white/35 bg-gradient-to-br from-rose-500 via-red-500 to-rose-700 px-4 py-2.5 text-xs font-bold text-white backdrop-blur-md ${trashHover ? "animate-pulse" : "hover:brightness-110"
-                }`}
+              title="Menu magique (M) · Glisser pour déplacer"
+              className={`ml-orb fixed z-[61] flex h-[60px] w-[60px] items-center justify-center rounded-full text-white ${
+                draggingOrb ? "cursor-grabbing" : "cursor-grab"
+              }`}
             >
-              <Trash2 className="h-4 w-4" />
-              <span>{isDraggingObj ? "Relâcher ici" : "Supprimer"}</span>
+              <Wand2 className="h-6 w-6 drop-shadow" />
             </button>
           )}
 
+          {/* Radial Magic Menu + ToolPanel */}
+          <RadialMenu
+            open={radialOpen}
+            onClose={() => setRadialOpen(false)}
+            position={radialPos}
+            onMovePosition={(pos) => {
+              setRadialPos(pos);
+              const nextOrb = { x: pos.x - 30, y: pos.y - 30 };
+              setOrbPos(nextOrb);
+              try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(nextOrb)); } catch { }
+            }}
+            activeTool={tool}
+            onSelectTool={(t) => setTool(t)}
+            penColor={penColor}
+            onSelectColor={handleSelectColor}
+            recentColors={recentColors}
+            strokeWidth={strokeWidth}
+            onChangeStrokeWidth={setStrokeWidth}
+            penDashed={penDashed}
+            onChangePenDashed={setPenDashed}
+            textFontFamily={textFontFamily}
+            onChangeTextFontFamily={setTextFontFamily}
+            textFontSize={textFontSize}
+            onChangeTextFontSize={setTextFontSize}
+            textBold={textBold}
+            onToggleTextBold={() => setTextBold((b) => !b)}
+            textItalic={textItalic}
+            onToggleTextItalic={() => setTextItalic((i) => !i)}
+            onTriggerImageUpload={() => fileImgInputRef.current?.click()}
+            onTriggerPdfUpload={() => setSplitView(true)}
+            onAddPostIt={() => setTool("sticky")}
+            onToast={showToast}
+            initialPanel={radialInitialPanel}
+          />
         </div>
 
-        {/* ==================== MAGIC LIGHT BOTTOM CAPSULE, CHIPS & MAGIC ORB ==================== */}
-        {!presentationMode && (
-          <>
-            {/* PageChip (bottom-left) */}
-            <div className="ml-surface fixed bottom-4 left-4 z-30 flex items-center gap-1.5 rounded-[22px] px-2.5 py-1.5">
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="page:prev"
-                onClick={() => {
-                  const next = Math.max(0, pageIdx - 1);
-                  setPageIdx(next);
-                  showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
-                }}
-                disabled={pageIdx === 0}
-                aria-label="Page précédente"
-                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <span className="px-1 text-xs font-bold tabular-nums text-[var(--ml-text)]">
-                {pageIdx + 1} / {pages.length}
-              </span>
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="page:next"
-                onClick={() => {
-                  const next = Math.min(pages.length - 1, pageIdx + 1);
-                  setPageIdx(next);
-                  showToast(`Tableau : Page ${next + 1} / ${pages.length}`);
-                }}
-                disabled={pageIdx === pages.length - 1}
-                aria-label="Page suivante"
-                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="page:add"
-                onClick={() => {
-                  const nextIdx = pages.length;
-                  setPages((p) => [...p, { id: `page-${Date.now()}`, title: `Page ${p.length + 1}`, objects: [] }]);
-                  setPageIdx(nextIdx);
-                  showToast(`Page ${nextIdx + 1} créée`);
-                }}
-                aria-label="Nouvelle page"
-                title="Nouvelle page"
-                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-primary)] transition hover:bg-[var(--ml-border)]/40"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
+        {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
+        {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
+          <div className="fixed right-4 top-[84px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-105px)] overflow-y-auto pointer-events-none">
+            <div className="pointer-events-auto flex flex-col gap-3 items-end">
+              {openAi && (
+                <AiFloatingPanel
+                  contextTitle={activeDoc ? activeDoc.name : currentPage.title}
+                  wakeGreetingTick={wakeGreetingTick}
+                  openSettingsTick={openSettingsTick}
+                  wakeCommand={wakeCommand}
+                  externalVoice={{
+                    supported: globalVoice.supported,
+                    dictating: globalVoice.dictating,
+                    speaking: globalVoice.speaking,
+                    wakeEnabled: globalVoice.wakeEnabled,
+                    wakeAwake: globalVoice.wakeAwake,
+                    wakeState: globalVoice.wakeState,
+                    wakeDetail: globalVoice.wakeDetail,
+                    lastHeard: globalVoice.lastHeard,
+                    voiceStatus: globalVoice.voiceStatus,
+                    settings: globalVoice.settings,
+                    updateSettings: globalVoice.updateSettings,
+                    restartEngine: globalVoice.restartEngine,
+                    togglePauseWake: globalVoice.togglePauseWake,
+                    startDictation: globalVoice.startDictation,
+                    toggleWakeMode: globalVoice.toggleWakeMode,
+                    speakGreeting: globalVoice.speakGreeting,
+                    stopSpeaking: globalVoice.stopSpeaking,
+                    toggleMuteOutput: globalVoice.toggleMuteOutput,
+                    dictationText,
+                  }}
+                  boardContext={[
+                    pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
+                    ...currentPage.objects
+                      .filter((o): o is Extract<CanvasObject, { kind: "text" | "sticky" }> => o.kind === "text" || o.kind === "sticky")
+                      .map((o) => o.text),
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
+                  onClose={() => setOpenAi(false)}
+                  onInsertToBoard={(text, bgColor) => {
+                    const cleanText = formatMarkdownForBoardNote(text);
+                    const noteWidth = 420;
+                    const noteHeight = estimateNoteHeight(cleanText, noteWidth);
+                    const noteId = `ai-${Date.now()}`;
+                    commitObjects([
+                      ...currentPage.objects,
+                      {
+                        id: noteId,
+                        kind: "sticky",
+                        x: 140,
+                        y: 120,
+                        width: noteWidth,
+                        height: noteHeight,
+                        text: cleanText,
+                        bgColor: bgColor ?? "#EEF2FF",
+                      },
+                    ]);
+                    setTool("select");
+                    setSelectedId(noteId);
+                    showToast("Note de cours insérée");
+                  }}
+                  onInsertMindMap={(map) => {
+                    const baseId = Date.now();
+                    const centerX = 480;
+                    const centerY = 160;
+                    const nodes: CanvasObject[] = [
+                      {
+                        id: `mm-root-${baseId}`,
+                        kind: "sticky",
+                        x: centerX,
+                        y: centerY,
+                        width: 240,
+                        height: 110,
+                        text: map.root,
+                        bgColor: "#DDD6FE",
+                      },
+                    ];
+                    const palette = ["#DBEAFE", "#D1FAE5", "#FEF3C7", "#FCE7F3", "#E0E7FF"];
+                    map.branches.forEach((b, idx) => {
+                      const bx = 120 + idx * 270;
+                      const by = 340;
+                      const branchText = [b.label, ...b.children.map((c) => `• ${c}`)].join("\n");
+                      nodes.push({
+                        id: `mm-b-${baseId}-${idx}`,
+                        kind: "sticky",
+                        x: bx,
+                        y: by,
+                        width: 240,
+                        height: 150,
+                        text: branchText,
+                        bgColor: palette[idx % palette.length],
+                      });
+                    });
+                    commitObjects([...currentPage.objects, ...nodes]);
+                    showToast(`Carte mentale ajoutée (${map.branches.length} branches)`);
+                  }}
+                />
+              )}
+              {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
+              {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
+              {openRecTimer && (
+                <RecordingTimerFloatingPanel
+                  initialTab={openRecTimer}
+                  isRecording={isRecording}
+                  recSeconds={recSeconds}
+                  onToggleRecording={toggleRecording}
+                  onClose={() => setOpenRecTimer(null)}
+                />
+              )}
+              {openCameraPanel && (
+                <CameraStatusFloatingPanel onModeChange={handleVisionModeChange} onClose={() => setOpenCameraPanel(false)} />
+              )}
             </div>
-
-            {/* BottomCapsule (bottom-center: Documents, Mode Double, Spotlight, Présentation + Masquer 3D) */}
-            <div
-              className={`ml-glass ml-3d-bottom fixed bottom-4 left-1/2 z-30 flex max-w-[calc(100%-32px)] items-center gap-1.5 overflow-x-auto rounded-[30px] p-2 ${bottomBarHidden ? "ml-hidden" : "ml-visible"
-                }`}
-            >
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:documents"
-                onClick={() => setOpenLibrary(!openLibrary)}
-                title="Documents"
-                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${openLibrary ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
-                  }`}
-              >
-                <FolderOpen className="h-4 w-4" />
-                <span className="hidden sm:inline">Documents</span>
-              </button>
-
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:split"
-                onClick={() => setSplitView(!splitView)}
-                title="Mode Double"
-                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${splitView ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
-                  }`}
-              >
-                <Columns2 className="h-4 w-4" />
-                <span className="hidden sm:inline">Mode Double</span>
-              </button>
-
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:spotlight"
-                onClick={() => setSpotlightOn(!spotlightOn)}
-                title="Spotlight"
-                className={`sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
-                  }`}
-              >
-                <Focus className="h-4 w-4" />
-                <span className="hidden sm:inline">Spotlight</span>
-              </button>
-
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:presentation"
-                onClick={() => {
-                  setRadialOpen(false);
-                  setOpenLibrary(false);
-                  setPresentationMode(true);
-                  document.documentElement.requestFullscreen?.().catch(() => { });
-                }}
-                title="Présentation"
-                className="ml-gradient-bg sc-transition flex h-[46px] cursor-pointer items-center gap-2 rounded-full px-4 text-xs font-semibold"
-              >
-                <Play className="h-4 w-4" />
-                <span className="hidden sm:inline">Présentation</span>
-              </button>
-
-              <span className="mx-0.5 h-6 w-px bg-[var(--ml-border)]" />
-
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:hide-bottom"
-                onClick={() => setBottomBarHidden(true)}
-                title="Masquer la barre du bas (H)"
-                className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ml-muted)] transition hover:bg-[var(--ml-border)]/40 hover:text-[var(--ml-primary)]"
-              >
-                <ChevronDown className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* 3D Crystal Bottom Pill to summon BottomCapsule */}
-            {bottomBarHidden && (
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="dock:show-bottom"
-                onClick={() => setBottomBarHidden(false)}
-                title="Afficher la barre du bas (H)"
-                className="ml-edge-pill ml-animate-up fixed bottom-0 left-1/2 z-30 flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-t-[20px] border-b-0 px-5 text-xs font-semibold text-[var(--ml-primary)]"
-              >
-                <ChevronUp className="h-4 w-4" />
-                <span>Outils</span>
-              </button>
-            )}
-
-            {/* ZoomChip (bottom-right, next to MagicOrb) */}
-            <div className="ml-surface fixed bottom-4 right-[90px] z-30 hidden items-center gap-1 rounded-[22px] px-2.5 py-1.5 md:flex">
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="zoom:out"
-                onClick={() => setStageScale((s) => Math.max(0.4, s - 0.15))}
-                aria-label="Zoom -"
-                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
-              >
-                <ZoomOut className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStageScale(1);
-                  setStagePos({ x: 0, y: 0 });
-                }}
-                title="Réinitialiser le zoom"
-                className="cursor-pointer px-1.5 text-xs font-bold tabular-nums text-[var(--ml-text)]"
-              >
-                {Math.round(stageScale * 100)}%
-              </button>
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="zoom:in"
-                onClick={() => setStageScale((s) => Math.min(2.5, s + 0.15))}
-                aria-label="Zoom +"
-                className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40"
-              >
-                <ZoomIn className="h-4 w-4" />
-              </button>
-            </div>
-          </>
+          </div>
         )}
-
-            {/* MagicOrb (3D draggable anywhere on the board; available in Edition & Presentation) */}
-            {!radialOpen && (
-              <button
-                type="button"
-                data-hand-target=""
-                data-action="magic:orb"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  orbDragRef.current = {
-                    px: e.clientX,
-                    py: e.clientY,
-                    ox: orbPos.x,
-                    oy: orbPos.y,
-                    moved: false,
-                  };
-                  setDraggingOrb(true);
-                }}
-                onPointerMove={(e) => {
-                  const st = orbDragRef.current;
-                  if (!st) return;
-                  const dx = e.clientX - st.px;
-                  const dy = e.clientY - st.py;
-                  if (Math.hypot(dx, dy) > 6) st.moved = true;
-                  if (st.moved) {
-                    const vw = window.innerWidth;
-                    const vh = window.innerHeight;
-                    const nx = Math.max(12, Math.min(vw - 72, st.ox + dx));
-                    const ny = Math.max(12, Math.min(vh - 72, st.oy + dy));
-                    setOrbPos({ x: nx, y: ny });
-                  }
-                }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  const st = orbDragRef.current;
-                  orbDragRef.current = null;
-                  setDraggingOrb(false);
-                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                  if (st?.moved) {
-                    try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(orbPos)); } catch { }
-                  } else {
-                    setRadialInitialPanel(null);
-                    setRadialPos({ x: orbPos.x + 30, y: orbPos.y + 30 });
-                    setRadialOpen(true);
-                  }
-                }}
-                style={{
-                  left: `${orbPos.x}px`,
-                  top: `${orbPos.y}px`,
-                  transform: draggingOrb ? "scale(1.14)" : undefined,
-                  transition: draggingOrb
-                    ? "box-shadow 180ms ease"
-                    : "left 300ms var(--ease-spring), top 300ms var(--ease-spring), transform 220ms var(--ease-spring)",
-                }}
-                title="Menu magique (M) · Glisser pour déplacer"
-                className={`ml-orb fixed z-[61] flex h-[60px] w-[60px] items-center justify-center rounded-full text-white ${draggingOrb ? "cursor-grabbing" : "cursor-grab"
-                  }`}
-              >
-                <Wand2 className="h-6 w-6 drop-shadow" />
-              </button>
-            )}
-
-            {/* Radial Magic Menu + ToolPanel */}
-            <RadialMenu
-              open={radialOpen}
-              onClose={() => setRadialOpen(false)}
-              position={radialPos}
-              onMovePosition={(pos) => {
-                setRadialPos(pos);
-                const nextOrb = { x: pos.x - 30, y: pos.y - 30 };
-                setOrbPos(nextOrb);
-                try { localStorage.setItem("sc_ml_orb_pos", JSON.stringify(nextOrb)); } catch { }
-              }}
-              activeTool={tool}
-              onSelectTool={(t) => setTool(t)}
-              penColor={penColor}
-              onSelectColor={handleSelectColor}
-              recentColors={recentColors}
-              strokeWidth={strokeWidth}
-              onChangeStrokeWidth={setStrokeWidth}
-              penDashed={penDashed}
-              onChangePenDashed={setPenDashed}
-              textFontFamily={textFontFamily}
-              onChangeTextFontFamily={setTextFontFamily}
-              textFontSize={textFontSize}
-              onChangeTextFontSize={setTextFontSize}
-              textBold={textBold}
-              onToggleTextBold={() => setTextBold((b) => !b)}
-              textItalic={textItalic}
-              onToggleTextItalic={() => setTextItalic((i) => !i)}
-              onTriggerImageUpload={() => fileImgInputRef.current?.click()}
-              onTriggerPdfUpload={() => setSplitView(true)}
-              onAddPostIt={() => setTool("sticky")}
-              onToast={showToast}
-              initialPanel={radialInitialPanel}
-            />
       </div>
 
-      {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
-      {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
-        <div className="fixed right-4 top-[84px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-105px)] overflow-y-auto pointer-events-none">
-          <div className="pointer-events-auto flex flex-col gap-3 items-end">
-            {openAi && (
-              <AiFloatingPanel
-                contextTitle={activeDoc ? activeDoc.name : currentPage.title}
-                wakeGreetingTick={wakeGreetingTick}
-                openSettingsTick={openSettingsTick}
-                wakeCommand={wakeCommand}
-                externalVoice={{
-                  supported: globalVoice.supported,
-                  dictating: globalVoice.dictating,
-                  speaking: globalVoice.speaking,
-                  wakeEnabled: globalVoice.wakeEnabled,
-                  wakeAwake: globalVoice.wakeAwake,
-                  wakeState: globalVoice.wakeState,
-                  wakeDetail: globalVoice.wakeDetail,
-                  lastHeard: globalVoice.lastHeard,
-                  voiceStatus: globalVoice.voiceStatus,
-                  settings: globalVoice.settings,
-                  updateSettings: globalVoice.updateSettings,
-                  restartEngine: globalVoice.restartEngine,
-                  togglePauseWake: globalVoice.togglePauseWake,
-                  startDictation: globalVoice.startDictation,
-                  toggleWakeMode: globalVoice.toggleWakeMode,
-                  speakGreeting: globalVoice.speakGreeting,
-                  stopSpeaking: globalVoice.stopSpeaking,
-                  toggleMuteOutput: globalVoice.toggleMuteOutput,
-                  dictationText,
-                }}
-                boardContext={[
-                  pdfPageText ? `[Texte PDF affiché] : ${pdfPageText}` : "",
-                  ...currentPage.objects
-                    .filter((o): o is Extract<CanvasObject, { kind: "text" | "sticky" }> => o.kind === "text" || o.kind === "sticky")
-                    .map((o) => o.text),
-                ]
-                  .filter(Boolean)
-                  .join("\n")}
-                onClose={() => setOpenAi(false)}
-                onInsertToBoard={(text, bgColor) => {
-                  const cleanText = formatMarkdownForBoardNote(text);
-                  const noteWidth = 420;
-                  const noteHeight = estimateNoteHeight(cleanText, noteWidth);
-                  const noteId = `ai-${Date.now()}`;
-                  commitObjects([
-                    ...currentPage.objects,
-                    {
-                      id: noteId,
-                      kind: "sticky",
-                      x: 140,
-                      y: 120,
-                      width: noteWidth,
-                      height: noteHeight,
-                      text: cleanText,
-                      bgColor: bgColor ?? "#EEF2FF",
-                    },
-                  ]);
-                  setTool("select");
-                  setSelectedId(noteId);
-                  showToast("Note de cours insérée (double-clic pour modifier)");
-                }}
-                onInsertMindMap={(map) => {
-                  const baseId = Date.now();
-                  const centerX = 480;
-                  const centerY = 160;
-                  const nodes: CanvasObject[] = [
-                    {
-                      id: `mm-root-${baseId}`,
-                      kind: "sticky",
-                      x: centerX,
-                      y: centerY,
-                      width: 240,
-                      height: 110,
-                      text: map.root,
-                      bgColor: "#DDD6FE",
-                    },
-                  ];
-                  const palette = ["#DBEAFE", "#D1FAE5", "#FEF3C7", "#FCE7F3", "#E0E7FF"];
-                  map.branches.forEach((b, idx) => {
-                    const bx = 120 + idx * 270;
-                    const by = 340;
-                    const branchText = [b.label, ...b.children.map((c) => `• ${c}`)].join("\n");
-                    nodes.push({
-                      id: `mm-b-${baseId}-${idx}`,
-                      kind: "sticky",
-                      x: bx,
-                      y: by,
-                      width: 240,
-                      height: 150,
-                      text: branchText,
-                      bgColor: palette[idx % palette.length],
-                    });
-                  });
-                  commitObjects([...currentPage.objects, ...nodes]);
-                  showToast(`Carte mentale ajoutée (${map.branches.length} branches)`);
-                }}
-              />
-            )}
-            {openAttendance && <AttendanceFloatingPanel onClose={() => setOpenAttendance(false)} onToast={showToast} />}
-            {openPicker && <PickerFloatingPanel onClose={() => setOpenPicker(false)} onToast={showToast} />}
-            {openRecTimer && (
-              <RecordingTimerFloatingPanel
-                initialTab={openRecTimer}
-                isRecording={isRecording}
-                recSeconds={recSeconds}
-                onToggleRecording={toggleRecording}
-                onClose={() => setOpenRecTimer(null)}
-              />
-            )}
-            {openCameraPanel && (
-              <CameraStatusFloatingPanel onModeChange={handleVisionModeChange} onClose={() => setOpenCameraPanel(false)} />
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-
-      {/* ==================== PRESENTATION MODE OVERLAY CONTROLS ==================== */ }
-  {
-    presentationMode && (
-      <div
-        className={`pointer-events-none fixed inset-0 z-50 transition-opacity duration-500 ${presIdle ? "opacity-0" : "opacity-100"
-          }`}
-      >
-        {/* Top-left Logo */}
-        <div className="ml-glass pointer-events-auto fixed left-4 top-4 flex items-center gap-2 rounded-[26px] px-3.5 py-2">
-          <GraduationCap className="h-5 w-5 text-[var(--ml-primary)]" />
-          <b className="text-sm font-bold text-[var(--ml-text)]">Smart Classroom</b>
-        </div>
-
-        {/* Top-center Mode Badge */}
-        <div className="ml-glass pointer-events-auto fixed left-1/2 top-4 hidden -translate-x-1/2 items-center gap-2 rounded-[26px] px-4 py-2 text-xs font-medium text-[var(--ml-muted)] sm:flex">
-          <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
-          <span>Mode Présentation · interface minimale</span>
-        </div>
-
-        {/* Top-right Close */}
-        <button
-          type="button"
-          data-hand-target=""
-          data-action="pres:exit"
-          onClick={() => {
-            setPresentationMode(false);
-            if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
-          }}
-          title="Quitter le mode présentation (Échap)"
-          className="ml-glass pointer-events-auto fixed right-4 top-4 flex h-[46px] w-[46px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:scale-105"
-        >
-          <X className="h-5 w-5" />
-        </button>
-
-        {/* Bottom-left Pagination */}
-        <div className="ml-glass pointer-events-auto fixed bottom-4 left-4 flex items-center gap-2 rounded-[26px] px-3 py-1.5 sc-action-group">
-          <button
-            type="button"
-            data-hand-target=""
-            data-action="pres:prev"
-            onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
-            disabled={pageIdx === 0}
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-          <b className="px-1 text-sm font-bold tabular-nums text-[var(--ml-text)]">
-            {pageIdx + 1} / {pages.length}
-          </b>
-          <button
-            type="button"
-            data-hand-target=""
-            data-action="pres:next"
-            onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))}
-            disabled={pageIdx === pages.length - 1}
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
-          >
-            <ChevronRight className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Bottom-center Spotlight + Exit */}
-        <div className="ml-glass pointer-events-auto fixed bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[26px] px-3.5 py-1.5 sc-action-group">
-          <button
-            type="button"
-            data-hand-target=""
-            data-action="pres:spotlight"
-            onClick={() => setSpotlightOn(!spotlightOn)}
-            className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+      {/* ==================== PRESENTATION MODE OVERLAY CONTROLS ==================== */}
+      {
+        presentationMode && (
+          <div
+            className={`pointer-events-none fixed inset-0 z-50 transition-opacity duration-500 ${presIdle ? "opacity-0" : "opacity-100"
               }`}
           >
-            <Focus className="h-4 w-4" /> Spotlight
-          </button>
-          <button
-            type="button"
-            data-hand-target=""
-            data-action="pres:exit-pill"
-            onClick={() => {
-              setPresentationMode(false);
-              if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
-            }}
-            className="flex h-9 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-semibold text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
-          >
-            <span>Quitter</span>
-            <kbd className="rounded-md border border-[var(--ml-border)] bg-[var(--ml-surface)] px-1.5 py-0.5 text-[10px] font-bold">
-              Échap
-            </kbd>
-          </button>
-        </div>
-      </div>
-    )
-  }
+            {/* Top-left Logo */}
+            <div className="ml-glass pointer-events-auto fixed left-4 top-4 flex items-center gap-2 rounded-[26px] px-3.5 py-2">
+              <GraduationCap className="h-5 w-5 text-[var(--ml-primary)]" />
+              <b className="text-sm font-bold text-[var(--ml-text)]">Smart Classroom</b>
+            </div>
 
-  {/* Spotlight Overlay */ }
-  <SpotlightOverlay active={spotlightOn} x={spotlightPos.x} y={spotlightPos.y} magnifier={spotlightMagnifier} />
+            {/* Top-center Mode Badge */}
+            <div className="ml-glass pointer-events-auto fixed left-1/2 top-4 hidden -translate-x-1/2 items-center gap-2 rounded-[26px] px-4 py-2 text-xs font-medium text-[var(--ml-muted)] sm:flex">
+              <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
+              <span>Mode Présentation · interface minimale</span>
+            </div>
 
-  {/* Text Insert Modal */ }
+            {/* Top-right Close */}
+            <button
+              type="button"
+              data-hand-target=""
+              data-action="pres:exit"
+              onClick={() => {
+                setPresentationMode(false);
+                if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+              }}
+              title="Quitter le mode présentation (Échap)"
+              className="ml-glass pointer-events-auto fixed right-4 top-4 flex h-[46px] w-[46px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:scale-105"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            {/* Bottom-left Pagination */}
+            <div className="ml-glass pointer-events-auto fixed bottom-4 left-4 flex items-center gap-2 rounded-[26px] px-3 py-1.5 sc-action-group">
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="pres:prev"
+                onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
+                disabled={pageIdx === 0}
+                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+              <b className="px-1 text-sm font-bold tabular-nums text-[var(--ml-text)]">
+                {pageIdx + 1} / {pages.length}
+              </b>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="pres:next"
+                onClick={() => setPageIdx((i) => Math.min(pages.length - 1, i + 1))}
+                disabled={pageIdx === pages.length - 1}
+                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Bottom-center Spotlight + Exit */}
+            <div className="ml-glass pointer-events-auto fixed bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[26px] px-3.5 py-1.5 sc-action-group">
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="pres:spotlight"
+                onClick={() => setSpotlightOn(!spotlightOn)}
+                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold ${spotlightOn ? "ml-gradient-bg" : "text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+                  }`}
+              >
+                <Focus className="h-4 w-4" /> Spotlight
+              </button>
+              <button
+                type="button"
+                data-hand-target=""
+                data-action="pres:exit-pill"
+                onClick={() => {
+                  setPresentationMode(false);
+                  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+                }}
+                className="flex h-9 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-semibold text-[var(--ml-text)] hover:bg-[var(--ml-border)]/40"
+              >
+                <span>Quitter</span>
+                <kbd className="rounded-md border border-[var(--ml-border)] bg-[var(--ml-surface)] px-1.5 py-0.5 text-[10px] font-bold">
+                  Échap
+                </kbd>
+              </button>
+            </div>
+          </div>
+        )
+      }
+
+      {/* Spotlight Overlay */}
+      <SpotlightOverlay active={spotlightOn} x={spotlightPos.x} y={spotlightPos.y} magnifier={spotlightMagnifier} />
+
+      {/* Text Insert Modal */}
       <Modal open={textModalOpen} onClose={() => setTextModalOpen(false)} title="Ajouter un texte">
         <form
           onSubmit={(e) => {
@@ -2135,73 +2285,6 @@ export const MagicBoardPage: React.FC = () => {
             <Button type="submit" variant="primary">Insérer</Button>
           </div>
         </form>
-      </Modal>
-
-      <Modal open={Boolean(editingSticky)} onClose={() => setEditingSticky(null)} title="Modifier la note de cours">
-        {editingSticky && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const nextText = editingSticky.text.trim();
-              if (!nextText) {
-                setEditingSticky(null);
-                return;
-              }
-              commitObjects(
-                currentPage.objects.map((o) =>
-                  o.id === editingSticky.id && o.kind === "sticky"
-                    ? {
-                        ...o,
-                        text: nextText,
-                        bgColor: editingSticky.bgColor,
-                        height: Math.max(o.height, estimateNoteHeight(nextText, o.width)),
-                      }
-                    : o
-                )
-              );
-              setEditingSticky(null);
-              showToast("Note de cours mise à jour");
-            }}
-            className="space-y-4"
-          >
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--sc-text-secondary)]">Couleur de fond</label>
-              <div className="flex items-center gap-2">
-                {["#EEF2FF", "#D1FAE5", "#FEF3C7", "#DBEAFE", "#FCE7F3"].map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    data-hand-target=""
-                    onClick={() => setEditingSticky((prev) => (prev ? { ...prev, bgColor: hex } : prev))}
-                    className={`w-8 h-8 rounded-xl border-2 cursor-pointer ${
-                      editingSticky.bgColor === hex ? "border-[var(--sc-accent)] scale-105" : "border-black/15"
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    aria-label={`Couleur ${hex}`}
-                  />
-                ))}
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--sc-text-secondary)]">Contenu de la note</label>
-              <textarea
-                rows={7}
-                value={editingSticky.text}
-                onChange={(e) => setEditingSticky((prev) => (prev ? { ...prev, text: e.target.value } : prev))}
-                className="w-full rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)] p-3 text-sm text-[var(--sc-text)] focus:outline-none focus:border-[var(--sc-accent)]"
-                autoFocus
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setEditingSticky(null)}>
-                Annuler
-              </Button>
-              <Button type="submit" variant="primary">
-                Enregistrer
-              </Button>
-            </div>
-          </form>
-        )}
       </Modal>
 
       <ConfirmDialog

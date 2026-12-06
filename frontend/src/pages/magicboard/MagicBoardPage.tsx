@@ -38,6 +38,7 @@ import {
   Play,
   Plus,
   QrCode,
+  Radio,
   Redo2,
   RotateCcw,
   Save,
@@ -79,6 +80,9 @@ import { useAppConfig } from "@/contexts/AppProviders";
 import { AiService, CourseService, LibraryService, RecordingService } from "@/services/mock/services";
 import { idbGetKV, idbPutFile, idbSetKV } from "@/services/storage";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
+import { TeacherLivePanel, useTeacherLive } from "@/components/live/TeacherLivePanel";
+import { LiveInbox } from "@/components/live/LiveInbox";
+import { liveTeacher } from "@/services/liveClass";
 
 function rgbToHex([r, g, b]: [number, number, number]): string {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
@@ -195,6 +199,8 @@ export const MagicBoardPage: React.FC = () => {
   const [openPicker, setOpenPicker] = useState(false);
   const [openRecTimer, setOpenRecTimer] = useState<"rec" | "timer" | null>(null);
   const [openCameraPanel, setOpenCameraPanel] = useState(false);
+  const [openLive, setOpenLive] = useState(false);
+  const live = useTeacherLive();
 
   // Split View PDF
   const [splitView, setSplitView] = useState(Boolean(searchParams.get("doc")));
@@ -280,6 +286,38 @@ export const MagicBoardPage: React.FC = () => {
   };
 
   const currentPage = pages[pageIdx] ?? pages[0];
+
+  // Live class: join as teacher as soon as the board opens, so students see the
+  // board and the teacher sees their questions without clicking "Démarrer".
+  useEffect(() => {
+    liveTeacher.start();
+  }, []);
+
+  // Live class: stream the current page and the teacher's viewport to students.
+  useEffect(() => {
+    liveTeacher.publishBoard({
+      page: currentPage,
+      pageIdx,
+      pageCount: pages.length,
+      view: { width: stageSize.width, height: stageSize.height, scale: stageScale, x: stagePos.x, y: stagePos.y },
+    });
+  }, [currentPage, pageIdx, pages.length, stageSize, stageScale, stagePos, live.status]);
+
+  // Live class: strokes drawn by a student who was granted permission.
+  const pageIdxRef = useRef(pageIdx);
+  pageIdxRef.current = pageIdx;
+  useEffect(
+    () =>
+      liveTeacher.onStudentDraw((pageId, obj) => {
+        setPages((prev) => {
+          const target = prev.findIndex((p) => p.id === pageId);
+          const idx = target >= 0 ? target : pageIdxRef.current;
+          return prev.map((p, i) => (i === idx ? { ...p, objects: [...p.objects, obj] } : p));
+        });
+      }),
+    []
+  );
+
   const activeDoc = useMemo(() => docs.find((d) => d.id === activeDocId) ?? null, [docs, activeDocId]);
 
   useEffect(() => {
@@ -1119,6 +1157,15 @@ export const MagicBoardPage: React.FC = () => {
                       actionId: "dock:qr",
                     },
                     {
+                      id: "live",
+                      label: live.status === "open" ? `Direct · ${live.students.length}` : "Direct",
+                      icon: <Radio className="h-5 w-5" />,
+                      active: openLive || live.status === "open",
+                      danger: live.students.some((st) => st.handRaised),
+                      onClick: () => setOpenLive(!openLive),
+                      actionId: "dock:live",
+                    },
+                    {
                       id: "picker",
                       label: "Tirage",
                       icon: <Dices className="h-5 w-5" />,
@@ -1845,7 +1892,7 @@ export const MagicBoardPage: React.FC = () => {
       </div>
 
       {/* ==================== FLOATING CONTEXTUAL WINDOWS ==================== */}
-      {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel) && (
+      {!presentationMode && (openAi || openAttendance || openPicker || openRecTimer || openCameraPanel || openLive) && (
         <div className="fixed right-4 top-[88px] z-40 flex flex-col gap-3 items-end max-h-[calc(100vh-180px)] overflow-y-auto pointer-events-none">
           <div className="pointer-events-auto flex flex-col gap-3 items-end">
             {openAi && (
@@ -1875,6 +1922,28 @@ export const MagicBoardPage: React.FC = () => {
                     },
                   ]);
                   showToast("Inséré sur le tableau");
+                }}
+              />
+            )}
+            {openLive && (
+              <TeacherLivePanel
+                onClose={() => setOpenLive(false)}
+                onToast={showToast}
+                onPinQuestion={(text, name) => {
+                  commitObjects([
+                    ...currentPage.objects,
+                    {
+                      id: `question-${Date.now()}`,
+                      kind: "sticky",
+                      x: 140,
+                      y: 140,
+                      width: 300,
+                      height: 150,
+                      text: `❓ ${name} : ${text}`,
+                      bgColor: "#E0F2FE",
+                    },
+                  ]);
+                  showToast("Question épinglée au tableau");
                 }}
               />
             )}
@@ -2039,6 +2108,7 @@ export const MagicBoardPage: React.FC = () => {
         }}
       />
 
+      <LiveInbox />
       <Toast message={toast} />
     </div >
   );

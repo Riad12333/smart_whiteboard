@@ -85,6 +85,11 @@ class VisionBridge {
   private prevPinching = false;
   private pinchCooldownUntil = 0;
 
+  private smoothX = 0;
+  private smoothY = 0;
+  private hasSmooth = false;
+  private lastDetectedAt = 0;
+
   private listeners = new Set<SnapshotListener>();
   private remoteListeners = new Set<RemoteActionListener>();
 
@@ -119,7 +124,7 @@ class VisionBridge {
     if (this.started) return;
     this.started = true;
 
-    await loadSettings("../config/settings.json").catch(() => {});
+    await loadSettings("../config/settings.json").catch(() => { });
     const cfg = getSettings();
 
     this.camera = new WebCamera();
@@ -242,8 +247,22 @@ class VisionBridge {
           cfg.camera?.edge_margin_pct ?? 0.08
         );
 
-        const magnetRadius = cfg.interaction?.magnet_radius_px ?? 75;
-        const resolved = resolveHandPointer(rawCX, rawCY, { magnetRadiusPx: magnetRadius });
+        // Smooth camera jitter with a responsive EMA filter
+        if (!this.hasSmooth) {
+          this.smoothX = rawCX;
+          this.smoothY = rawCY;
+          this.hasSmooth = true;
+        } else {
+          const alpha = 0.55;
+          this.smoothX = this.smoothX * (1 - alpha) + rawCX * alpha;
+          this.smoothY = this.smoothY * (1 - alpha) + rawCY * alpha;
+        }
+        this.lastDetectedAt = now;
+
+        // Keep magnetic snap tight (<= 18px) so buttons do not pull the cursor from far away
+        const configuredRadius = cfg.interaction?.magnet_radius_px ?? 18;
+        const magnetRadius = Math.min(configuredRadius, 18);
+        const resolved = resolveHandPointer(this.smoothX, this.smoothY, { magnetRadiusPx: magnetRadius });
 
         if (this.snapshot.pointer.hoveredTarget && this.snapshot.pointer.hoveredTarget !== resolved.hoveredTarget) {
           this.snapshot.pointer.hoveredTarget.classList.remove("hand-hover");
@@ -280,8 +299,9 @@ class VisionBridge {
           detected: true,
           camX: raw.x,
           camY: raw.y,
-          clientX: resolved.clientX,
-          clientY: resolved.clientY,
+          // Keep cursor anchored to the smoothed hand position without teleporting to button centers
+          clientX: this.smoothX,
+          clientY: this.smoothY,
           snapped: resolved.snapped,
           hoveredTarget: resolved.hoveredTarget,
           dwellProgress,
@@ -290,7 +310,11 @@ class VisionBridge {
           inferenceMs: raw.inference_time_ms,
           landmarks: raw.landmarks,
         };
+      } else if (this.hasSmooth && now - this.lastDetectedAt < 180) {
+        // Hold last smoothed pointer briefly across 1-2 dropped MediaPipe frames to avoid flicker
+        this.snapshot.pointer.pinching = false;
       } else {
+        this.hasSmooth = false;
         this.clearHover();
         this.snapshot.pointer.detected = false;
         this.snapshot.pointer.pinching = false;

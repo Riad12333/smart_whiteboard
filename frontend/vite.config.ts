@@ -65,6 +65,8 @@ export default defineConfig({
       allow: [path.resolve(__dirname, "..")],
     },
     proxy: {
+      // Live class: forward the WebSocket to the local classroom server (server/index.js).
+      "/live": { target: "ws://localhost:8080", ws: true },
       "/api/pollinations": {
         target: "https://text.pollinations.ai",
         changeOrigin: true,

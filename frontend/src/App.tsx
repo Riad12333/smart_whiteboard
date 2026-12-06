@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
+import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppProviders } from "@/contexts/AppProviders";
 import { MagicShell } from "@/components/magicboard/MagicShell";
 import { HandCursor } from "@/components/shared/HandCursor";
@@ -9,6 +9,7 @@ import { MagicBoardPage } from "@/pages/magicboard/MagicBoardPage";
 import { StudentsPage } from "@/pages/attendance/StudentsPage";
 import { AttendancePage } from "@/pages/attendance/AttendancePage";
 import { CheckinPage } from "@/pages/attendance/CheckinPage";
+import { StudentLivePage } from "@/pages/student/StudentLivePage";
 import { RandomPickerPage } from "@/pages/picker/RandomPickerPage";
 import { RecordingsPage } from "@/pages/recordings/RecordingsPage";
 import { NotesPage } from "@/pages/notes/NotesPage";
@@ -20,17 +21,21 @@ import { DesignSystemPage } from "@/pages/design/DesignSystemPage";
 import { visionBridge } from "@/services/visionBridge";
 
 const AppRoutes: React.FC = () => {
+  // Students' devices only watch the live class: no vision engine, no hand cursor.
+  const isStudentView = useLocation().pathname === "/student";
+
   useEffect(() => {
-    visionBridge.init();
-  }, []);
+    if (!isStudentView) visionBridge.init();
+  }, [isStudentView]);
 
   return (
     <>
-      <HandCursor />
+      {!isStudentView && <HandCursor />}
       <Routes>
         <Route path="/" element={<MagicBoardPage />} />
         <Route path="/studio" element={<MagicBoardPage />} />
         <Route path="/checkin" element={<CheckinPage />} />
+        <Route path="/student" element={<StudentLivePage />} />
         <Route
           path="*"
           element={

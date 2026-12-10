@@ -32,7 +32,7 @@ function readStorage<T extends string>(key: string, fallback: T): T {
 export const AppProviders: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => readStorage("sc_theme", "light"));
   const [density, setDensityState] = useState<DensityMode>(() => readStorage("sc_density", "projection"));
-  const [lang, setLangState] = useState<Lang>(() => readStorage("sc_lang", "fr"));
+  const [lang, setLangState] = useState<Lang>("en");
   const [accent, setAccentState] = useState<AccentMode>(() => readStorage("sc_accent", "emerald"));
 
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -62,8 +62,9 @@ export const AppProviders: React.FC<{ children: React.ReactNode }> = ({ children
   }, [density]);
 
   useEffect(() => {
-    try { localStorage.setItem("sc_lang", lang); } catch {}
-  }, [lang]);
+    // This project is shipped in English; overwrite any older French preference.
+    try { localStorage.setItem("sc_lang", "en"); } catch {}
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-accent", accent);
@@ -77,7 +78,7 @@ export const AppProviders: React.FC<{ children: React.ReactNode }> = ({ children
     density,
     setDensity: setDensityState,
     lang,
-    setLang: setLangState,
+    setLang: (_language) => setLangState("en"),
     t: (key) => translate(lang, key),
     accent,
     setAccent: setAccentState,

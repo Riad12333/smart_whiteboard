@@ -38,6 +38,6 @@ python -m http.server 8000
 
 Toutes les fonctionnalités marquées **« Simulation »** vivent derrière des interfaces TypeScript dans `src/services/mock/` :
 - **Attendance QR** : génération locale du QR Code (`qrcode`) et simulation de scan côté client sans serveur de vérification.
-- **Assistant IA** : réponses pédagogiques préparées localement sans clé d'API.
+- **Assistant IA** : client multi-fournisseurs en streaming SSE temps réel (Pollinations par défaut sans clé, Groq `llama-3.3-70b-versatile`, Google Gemini et OpenRouter `openrouter/free` avec clé utilisateur stockée uniquement dans `localStorage` sous `sc_ai_config`), mémoire de conversation, rendu Markdown/LaTeX hors ligne (`katex`) et bouton d'arrêt (`AbortController`).
 - **Communication** : prévisualisation d'e-mails sans envoi SMTP réel.
 - **Cours / Étudiants / Notes** : persistés localement dans le navigateur (`localStorage` + `IndexedDB`).

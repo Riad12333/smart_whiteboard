@@ -1,19 +1,18 @@
 /**
  * Vision Bridge Service — Read-only adapter over frozen web/js/* Computer Vision modules.
- * Orchestrates camera -> detection -> mapping -> global cursor -> dwell/pinch/remote click
+ * Orchestrates camera -> detection -> mapping -> global cursor -> physical mouse / remote click
  * without modifying any frozen file.
  */
 
 import { WebCamera } from "@vision/camera.js";
 import { WebHandMLDetector } from "@vision/detection_ml.js";
-import { WebMarkerDetector } from "@vision/detection_marker.js";
 import { BoardCalibrator } from "@vision/calibration.js";
 import { CoordinateMapper } from "@vision/mapping.js";
 import { RemoteHandler, RemoteEventPayload } from "@vision/remote.js";
 import { loadSettings, getSettings } from "@vision/settings.js";
 import { cameraToViewport, resolveHandPointer } from "@vision/interaction.js";
 
-export type VisionMode = "HAND_ML" | "MARKER" | "MOUSE";
+export type VisionMode = "HAND_ML" | "REMOTE" | "MOUSE";
 
 export interface VisionSnapshot {
   mode: VisionMode;
@@ -45,10 +44,31 @@ export interface VisionSnapshot {
 type SnapshotListener = (snapshot: VisionSnapshot) => void;
 type RemoteActionListener = (event: "LEFT_CLICK" | "RIGHT_CLICK", snapshot: VisionSnapshot) => void;
 
+/**
+ * Activate a hand target without assuming it is an HTMLElement.
+ * The hand resolver can return SVG elements (for example RadialMenu sectors),
+ * and SVGElement.click() is not consistently available. A bubbling MouseEvent
+ * works for both HTML controls and SVG React onClick handlers.
+ */
+function activateHandTarget(target: Element | null): boolean {
+  if (!target || !target.isConnected) return false;
+  try {
+    return target.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+      })
+    );
+  } catch (error) {
+    console.error("[VisionBridge] Could not activate hand target:", error);
+    return false;
+  }
+}
+
 class VisionBridge {
   private camera: WebCamera | null = null;
   private mlDetector: WebHandMLDetector | null = null;
-  private markerDetector: WebMarkerDetector | null = null;
   private calibrator: BoardCalibrator | null = null;
   private mapper: CoordinateMapper | null = null;
   private remote: RemoteHandler | null = null;
@@ -64,6 +84,11 @@ class VisionBridge {
 
   private prevPinching = false;
   private pinchCooldownUntil = 0;
+
+  private smoothX = 0;
+  private smoothY = 0;
+  private hasSmooth = false;
+  private lastDetectedAt = 0;
 
   private listeners = new Set<SnapshotListener>();
   private remoteListeners = new Set<RemoteActionListener>();
@@ -99,20 +124,19 @@ class VisionBridge {
     if (this.started) return;
     this.started = true;
 
-    await loadSettings("../config/settings.json").catch(() => {});
+    await loadSettings("../config/settings.json").catch(() => { });
     const cfg = getSettings();
 
     this.camera = new WebCamera();
     this.calibrator = new BoardCalibrator(cfg.board?.board_width ?? 1280, cfg.board?.board_height ?? 720);
     this.mapper = new CoordinateMapper(this.calibrator);
     this.mlDetector = new WebHandMLDetector();
-    this.markerDetector = new WebMarkerDetector(4);
     this.remote = new RemoteHandler(cfg.remote?.debounce_sec ?? 0.25);
 
     this.snapshot.calibrated = this.calibrator.isCalibrated;
     this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
 
-    // Listen to hardware presentation remote / keyboard
+    // Listen to hardware presentation remote / keyboard.
     window.addEventListener("keydown", this.handleKeyDown);
     this.remote.addListener((payload: RemoteEventPayload) => {
       if (!payload.event) return;
@@ -138,7 +162,7 @@ class VisionBridge {
     // Ignore typing inside text inputs/textareas
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    this.remote?.processKeyEvent(e);
+    if (this.snapshot.mode === "REMOTE") this.remote?.processKeyEvent(e);
   };
 
   async setMode(mode: VisionMode): Promise<{ ok: boolean; message: string }> {
@@ -182,9 +206,16 @@ class VisionBridge {
   }
 
   private dispatchRemoteAction(event: "LEFT_CLICK" | "RIGHT_CLICK") {
-    const hovered = this.snapshot.pointer.hoveredTarget;
-    if (event === "LEFT_CLICK" && hovered) {
-      hovered.click();
+    const { clientX, clientY, detected, hoveredTarget } = this.snapshot.pointer;
+    const elementAtPointer = detected ? document.elementFromPoint(clientX, clientY) : null;
+    const lessonScrollArea = elementAtPointer?.closest("[data-lesson-scroll]");
+    const lessonControl = elementAtPointer?.closest("[data-hand-target]");
+    const isLessonScrollGesture = Boolean(lessonScrollArea && !lessonControl);
+
+    // In the Lesson Studio, remote buttons scroll when the pointer is over
+    // scrollable content, but still click controls when it is over a control.
+    if (this.snapshot.mode === "REMOTE" && !isLessonScrollGesture && event === "LEFT_CLICK" && hoveredTarget) {
+      activateHandTarget(hoveredTarget as unknown as Element);
       return;
     }
     for (const cb of this.remoteListeners) {
@@ -203,12 +234,10 @@ class VisionBridge {
 
     const cfg = getSettings();
 
-    if (this.camera?.hasCamera && (this.snapshot.mode === "HAND_ML" || this.snapshot.mode === "MARKER")) {
+    if (this.camera?.hasCamera && (this.snapshot.mode === "HAND_ML" || this.snapshot.mode === "REMOTE")) {
       let raw: VisionPointerRaw | null = null;
-      if (this.snapshot.mode === "HAND_ML" && this.mlDetector?.isReady) {
+      if (this.mlDetector?.isReady) {
         raw = this.mlDetector.detect(this.camera.video, now);
-      } else if (this.snapshot.mode === "MARKER" && this.markerDetector) {
-        raw = this.markerDetector.detect(this.camera.video);
       }
 
       if (raw && raw.detected) {
@@ -225,8 +254,22 @@ class VisionBridge {
           cfg.camera?.edge_margin_pct ?? 0.08
         );
 
-        const magnetRadius = cfg.interaction?.magnet_radius_px ?? 75;
-        const resolved = resolveHandPointer(rawCX, rawCY, { magnetRadiusPx: magnetRadius });
+        // Smooth camera jitter with a responsive EMA filter
+        if (!this.hasSmooth) {
+          this.smoothX = rawCX;
+          this.smoothY = rawCY;
+          this.hasSmooth = true;
+        } else {
+          const alpha = 0.55;
+          this.smoothX = this.smoothX * (1 - alpha) + rawCX * alpha;
+          this.smoothY = this.smoothY * (1 - alpha) + rawCY * alpha;
+        }
+        this.lastDetectedAt = now;
+
+        // Keep magnetic snap tight (<= 18px) so buttons do not pull the cursor from far away
+        const configuredRadius = cfg.interaction?.magnet_radius_px ?? 18;
+        const magnetRadius = Math.min(configuredRadius, 18);
+        const resolved = resolveHandPointer(this.smoothX, this.smoothY, { magnetRadiusPx: magnetRadius });
 
         if (this.snapshot.pointer.hoveredTarget && this.snapshot.pointer.hoveredTarget !== resolved.hoveredTarget) {
           this.snapshot.pointer.hoveredTarget.classList.remove("hand-hover");
@@ -235,41 +278,43 @@ class VisionBridge {
           resolved.hoveredTarget.classList.add("hand-hover");
         }
 
-        // Dwell-click (900 ms)
-        const dwellMs = cfg.interaction?.dwell_click_ms ?? 900;
+        // Main mode uses pinch selection. Remote mode uses the hand only as a
+        // cursor; the HP presenter buttons are the sole activation trigger.
         let dwellProgress = 0;
-        if (resolved.hoveredTarget) {
-          if (resolved.hoveredTarget !== this.dwellTarget) {
-            this.dwellTarget = resolved.hoveredTarget;
-            this.dwellStart = now;
-          } else if (now >= this.dwellCooldownUntil) {
-            dwellProgress = Math.min(1, (now - this.dwellStart) / dwellMs);
-            if (dwellProgress >= 1) {
-              resolved.hoveredTarget.click();
-              this.dwellCooldownUntil = now + 1200;
-              this.dwellStart = now + 1200;
-              dwellProgress = 0;
-            }
-          }
-        } else {
-          this.dwellTarget = null;
-        }
+        const pinching = this.snapshot.mode === "HAND_ML" && Boolean(raw.pinching);
 
-        // Pinch click on UI buttons
-        const pinching = Boolean(raw.pinching);
-        if (pinching && !this.prevPinching && resolved.hoveredTarget && now >= this.pinchCooldownUntil) {
-          resolved.hoveredTarget.click();
-          this.pinchCooldownUntil = now + 500;
-          this.dwellCooldownUntil = now + 1000;
+        if (this.snapshot.mode === "HAND_ML") {
+          this.dwellTarget = null;
+          const elementAtPointer = document.elementFromPoint(this.smoothX, this.smoothY);
+          const overLessonScroll = Boolean(
+            elementAtPointer?.closest("[data-lesson-scroll]") &&
+            !elementAtPointer?.closest("[data-hand-target]")
+          );
+          if (
+            pinching &&
+            !this.prevPinching &&
+            resolved.hoveredTarget &&
+            !overLessonScroll &&
+            resolved.hoveredTarget.dataset.action !== "radial-close" &&
+            now >= this.pinchCooldownUntil
+          ) {
+            activateHandTarget(resolved.hoveredTarget as unknown as Element);
+            this.pinchCooldownUntil = now + 550;
+          }
+          this.prevPinching = pinching;
+        } else {
+          // Remote mode: no dwell and no pinch. Hardware buttons trigger actions.
+          this.dwellTarget = null;
+          this.prevPinching = false;
         }
-        this.prevPinching = pinching;
 
         this.snapshot.pointer = {
           detected: true,
           camX: raw.x,
           camY: raw.y,
-          clientX: resolved.clientX,
-          clientY: resolved.clientY,
+          // Keep cursor anchored to the smoothed hand position without teleporting to button centers
+          clientX: this.smoothX,
+          clientY: this.smoothY,
           snapped: resolved.snapped,
           hoveredTarget: resolved.hoveredTarget,
           dwellProgress,
@@ -278,7 +323,11 @@ class VisionBridge {
           inferenceMs: raw.inference_time_ms,
           landmarks: raw.landmarks,
         };
+      } else if (this.hasSmooth && now - this.lastDetectedAt < 180) {
+        // Hold last smoothed pointer briefly across 1-2 dropped MediaPipe frames to avoid flicker
+        this.snapshot.pointer.pinching = false;
       } else {
+        this.hasSmooth = false;
         this.clearHover();
         this.snapshot.pointer.detected = false;
         this.snapshot.pointer.pinching = false;

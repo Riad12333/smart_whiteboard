@@ -38,6 +38,15 @@ function serveFrozenVisionAssets(): Plugin {
         next();
       });
     },
+    async load(id) {
+      const cleanId = id.split("?")[0];
+      if (cleanId.endsWith("vision_bundle.mjs")) {
+        const raw = await fs.promises.readFile(cleanId, "utf-8");
+        return raw
+          .replace(/\/\/#\s*sourceMappingURL=.*$/gm, "")
+          .replace(/\bimport\(/g, "import(/* @vite-ignore */ ");
+      }
+    },
   };
 }
 
@@ -54,6 +63,20 @@ export default defineConfig({
     port: 5173,
     fs: {
       allow: [path.resolve(__dirname, "..")],
+    },
+    proxy: {
+      "/api/pollinations": {
+        target: "https://text.pollinations.ai",
+        changeOrigin: true,
+        secure: false,
+        rewrite: (p) => p.replace(/^\/api\/pollinations/, ""),
+        configure: (proxy) => {
+          proxy.on("proxyReq", (proxyReq) => {
+            proxyReq.removeHeader("origin");
+            proxyReq.removeHeader("referer");
+          });
+        },
+      },
     },
   },
   build: {

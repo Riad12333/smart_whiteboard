@@ -5,7 +5,7 @@ import { useAppConfig } from "@/contexts/AppProviders";
 import { visionBridge, VisionSnapshot } from "@/services/visionBridge";
 
 export const SettingsPage: React.FC = () => {
-  const { theme, setTheme, density, setDensity, lang, setLang, accent, setAccent } = useAppConfig();
+  const { theme, setTheme, density, setDensity, accent, setAccent } = useAppConfig();
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
   const [profName, setProfName] = useState(() => localStorage.getItem("sc_prof_name") || "Dr. ABADA Lyes");
   const [notifEnabled, setNotifEnabled] = useState(true);
@@ -20,9 +20,9 @@ export const SettingsPage: React.FC = () => {
     <div className="max-w-5xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold">Réglages</h1>
+          <h1 className="text-3xl font-bold">Settings</h1>
           <p className="text-[var(--sc-text-secondary)]">
-            Préférences d'interface et paramètres Computer Vision en lecture seule.
+            Interface preferences and read-only Computer Vision settings.
           </p>
         </div>
         <a
@@ -30,7 +30,7 @@ export const SettingsPage: React.FC = () => {
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[var(--sc-border)] bg-[var(--sc-surface)] font-medium hover:bg-[var(--sc-bg)]"
         >
           <ExternalLink className="w-4 h-4" />
-          <span>Ancienne interface (secours)</span>
+          <span>Legacy interface (fallback)</span>
         </a>
       </div>
 
@@ -60,59 +60,50 @@ export const SettingsPage: React.FC = () => {
               value={density}
               onChange={(e) => setDensity(e.target.value as any)}
               options={[
-                { value: "projection", label: "Projection (Cibles >= 56 px)" },
-                { value: "bureau", label: "Bureau (Compact)" },
+                { value: "projection", label: "Projection (Targets >= 56 px)" },
+                { value: "bureau", label: "Desktop (Compact)" },
               ]}
             />
             <Select
-              label="Couleur d'accent"
+              label="Accent color"
               value={accent}
               onChange={(e) => setAccent(e.target.value as any)}
               options={[
-                { value: "emerald", label: "Émeraude (Standard)" },
-                { value: "blue", label: "Bleu (Recommandé en mode Marqueur vert)" },
+                { value: "emerald", label: "Emerald (Standard)" },
+                { value: "blue", label: "Blue (Recommended for green marker mode)" },
               ]}
             />
-            <Select
-              label="Langue"
-              value={lang}
-              onChange={(e) => setLang(e.target.value as any)}
-              options={[
-                { value: "fr", label: "Français" },
-                { value: "en", label: "English" },
-              ]}
-            />
-            <Switch label="Notifications visuelles (Toasts)" checked={notifEnabled} onChange={setNotifEnabled} />
+            <Switch label="Visual notifications (toasts)" checked={notifEnabled} onChange={setNotifEnabled} />
           </div>
         </Card>
 
         <Card
-          title="Moteur Computer Vision (Lecture seule)"
-          subtitle="Exposé depuis web/config/settings.json sans modification"
+          title="Computer Vision Engine (Read-only)"
+          subtitle="Read from web/config/settings.json; no changes are made"
           actions={<StatusBadge tone={vision.hasCamera ? "ok" : "neutral"}>{vision.mode}</StatusBadge>}
         >
           <div className="space-y-3 text-sm">
             <div className="p-3 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-1">
-              <div><strong>Caméra :</strong> {vision.cameraStatus}</div>
-              <div><strong>Résolution cible :</strong> {rawSettings.camera?.frame_width ?? 640} × {rawSettings.camera?.frame_height ?? 480}</div>
-              <div><strong>Miroir :</strong> {String(rawSettings.camera?.mirror ?? true)}</div>
-              <div><strong>Rayon magnétique :</strong> {rawSettings.interaction?.magnet_radius_px ?? 75} px</div>
+              <div><strong>Camera:</strong> {vision.cameraStatus}</div>
+              <div><strong>Target resolution:</strong> {rawSettings.camera?.frame_width ?? 640} × {rawSettings.camera?.frame_height ?? 480}</div>
+              <div><strong>Mirror:</strong> {String(rawSettings.camera?.mirror ?? true)}</div>
+              <div><strong>Magnetic radius:</strong> {rawSettings.interaction?.magnet_radius_px ?? 75} px</div>
               <div><strong>Dwell-click :</strong> {rawSettings.interaction?.dwell_click_ms ?? 900} ms</div>
-              <div><strong>Filtre 1€ :</strong> min_cutoff={rawSettings.detection_ml?.one_euro_min_cutoff ?? 1.0}, beta={rawSettings.detection_ml?.one_euro_beta ?? 0.007}</div>
+              <div><strong>1€ filter:</strong> min_cutoff={rawSettings.detection_ml?.one_euro_min_cutoff ?? 1.0}, beta={rawSettings.detection_ml?.one_euro_beta ?? 0.007}</div>
             </div>
 
             <div className="p-3 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-1">
-              <div><strong>Télécommande (Anti-répétition) :</strong> {rawSettings.remote?.debounce_sec ?? 0.25} s</div>
-              <div><strong>Touches Next :</strong> {(rawSettings.remote?.next_keys ?? ["PageDown", "ArrowRight"]).join(", ")}</div>
-              <div><strong>Touches Previous :</strong> {(rawSettings.remote?.prev_keys ?? ["PageUp", "ArrowLeft"]).join(", ")}</div>
+              <div><strong>Remote control (anti-repeat):</strong> {rawSettings.remote?.debounce_sec ?? 0.25} s</div>
+              <div><strong>Next keys:</strong> {(rawSettings.remote?.next_keys ?? ["PageDown", "ArrowRight"]).join(", ")}</div>
+              <div><strong>Previous keys:</strong> {(rawSettings.remote?.prev_keys ?? ["PageUp", "ArrowLeft"]).join(", ")}</div>
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2 sc-action-group">
               <Button variant="secondary" onClick={() => visionBridge.setMode("HAND_ML")}>
                 Tester Main ML
               </Button>
-              <Button variant="secondary" onClick={() => visionBridge.setMode("MARKER")}>
-                Tester Marqueur
+              <Button variant="secondary" onClick={() => visionBridge.setMode("REMOTE")}>
+                Tester Remote
               </Button>
               <Button variant="secondary" onClick={() => visionBridge.setMode("MOUSE")}>
                 Mode Souris

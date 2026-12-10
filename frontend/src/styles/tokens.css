@@ -271,6 +271,11 @@ html.hand-mode [data-hand-target] {
   min-height: 56px;
 }
 
+html.hand-mode .sc-compact-controls [data-hand-target] {
+  min-width: 36px;
+  min-height: 36px;
+}
+
 html.hand-mode .sc-action-group {
   gap: 12px;
 }
@@ -296,4 +301,62 @@ html.hand-mode .sc-action-group {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* AI Markdown & KaTeX offline rendering */
+.sc-ai-markdown {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+html.hand-mode .sc-ai-markdown {
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.sc-ai-markdown p {
+  margin: 0.35rem 0;
+}
+
+.sc-ai-markdown p:first-child {
+  margin-top: 0;
+}
+
+.sc-ai-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.sc-ai-markdown h1,
+.sc-ai-markdown h2,
+.sc-ai-markdown h3 {
+  font-weight: 700;
+  margin: 0.65rem 0 0.35rem;
+  line-height: 1.3;
+}
+
+.sc-ai-markdown ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+  margin: 0.35rem 0;
+}
+
+.sc-ai-markdown ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+  margin: 0.35rem 0;
+}
+
+.sc-ai-markdown blockquote {
+  border-left: 3px solid var(--sc-accent);
+  padding-left: 0.75rem;
+  margin: 0.45rem 0;
+  color: var(--sc-text-secondary);
+}
+
+.sc-ai-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+  margin: 0.4rem 0;
 }

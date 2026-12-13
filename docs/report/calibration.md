@@ -127,8 +127,16 @@ The result screen shows "Calibration OK" if the mean error is below 4 px and "PO
 
 | Setup (camera, resolution, distance) | Mode | Points | Mean (px) | Max (px) | Leave-one-out / 4-corner check (px) |
 |---|---|---|---|---|---|
+| Phone (IP Camera Lite, 640×480, 27.8 FPS) filming a PC screen, no intrinsics, run 1 | projected | 54 | 0.66 | 1.42 | 0.75 |
+| Same setup, run 2 | projected | 54 | 1.14 | 3.66 | 2.07 |
+| Same setup, run 3 | projected | 54 | 0.56 | 1.33 | 0.84 |
 | TO FILL | printed | 140 | | | |
-| TO FILL | projected | 54 | | | |
+
+Over the 3 automatic (projected) runs, the mean reprojection error stayed between 0.56 and 1.14 px and the
+independent 4-corner check between 0.75 and 2.07 px (interface of 1280 × 720 px). Run 2 was clearly worse
+than runs 1 and 3, which shows the sensitivity of the method to the set-up conditions (size of the
+checkerboard in the image, camera position, screen glare). Lens distortion was not corrected in these runs
+(`calib.npz` not yet produced).
 
 ## 5. Storage and use at run time (`Mapper`)
 

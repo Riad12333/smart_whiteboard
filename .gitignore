@@ -33,3 +33,4 @@ Thumbs.db
 # Board calibration is specific to one camera/board setup (generated at first start)
 config/calibration_data.json
 config/calib.npz
+config/calibration_data*.json

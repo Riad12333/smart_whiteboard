@@ -1,10 +1,8 @@
 /**
- * Presentation Remote Controller Module for Web (Step 4quinquies - Partie 4).
- * Handles HID presentation clicker and keyboard events:
- *   - Configurable key tables loaded from settings.json
- *   - Debouncing (debounce_sec) and key repeat suppression
- *   - Conforms strictly to docs/PROTOCOL.md
- *   - Interactive "Key Inspector" panel for hardware debugging
+ * Rôle : Écouteur d'événements télécommande/clavier avec anti-rebond et dispatch.
+ * Entrée : Événement clavier KeyboardEvent et tables de touches de settings.js.
+ * Sortie : Événement normalisé ("LEFT_CLICK" | "RIGHT_CLICK" | null) notifié aux abonnés.
+ * Étapes : Ignorer répétition matérielle -> mapper Next/Prev -> filtrer anti-rebond -> notifier.
  */
 
 import { getSettings } from "./settings.js";
@@ -22,13 +20,12 @@ export class RemoteHandler {
   }
 
   /**
-   * Process a KeyboardEvent and map to discrete presentation click event.
-   * Conforms strictly to docs/PROTOCOL.md.
+   * Traite un KeyboardEvent et le traduit en événement de clic ('LEFT_CLICK' | 'RIGHT_CLICK').
    * @param {KeyboardEvent} e
-   * @returns {Object|null} { event: "LEFT_CLICK" | "RIGHT_CLICK" | null, ... }
+   * @returns {Object|null}
    */
   processKeyEvent(e) {
-    // 1. Ignore hardware key hold repetition
+    // 1. Ignore la répétition automatique lors d'un appui prolongé
     if (e.repeat) {
       return null;
     }
@@ -50,10 +47,9 @@ export class RemoteHandler {
       detectedEvent = "RIGHT_CLICK";
     }
 
-    // 2. Debounce temporal filter
+    // 2. Filtre temporel anti-rebond
     if (detectedEvent !== null) {
       if (now - this.lastEventTime < this.debounceMs) {
-        // Discard bounced signal
         return null;
       }
       this.lastEventTime = now;

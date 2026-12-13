@@ -1,16 +1,8 @@
 """
-Excalidraw-inspired Graphical User Interface (GUI) module (Steps 7, 8, 9 & 10).
-Features:
-  - White canvas with subtle dot grid
-  - Floating top toolbar pill with soft shadow (Accueil, Stylo, Gomme, Formes, Images, Leçons, Réglages)
-  - Top-right status pill ("• Suivi actif")
-  - Home screen with 4 large hand-drawn cards (Dessiner, Images, Leçons, Réglages)
-  - Left floating vertical palette in drawing mode (4 safe colors, 3 thicknesses, Undo)
-  - Magnetic cursor snapping (SNAP_RADIUS = 75px)
-  - Patrick Hand handwritten font rendering
-  - Toast message pill at bottom ("Stylo posé · Next pour lever · Previous pour annuler")
-  - Ripple wave click feedback (150ms animation)
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
+Rôle : Interface graphique Excalidraw (Pygame + NumPy) avec menus, curseur et feedback.
+Entrée : Dictionnaire pointeur (u, v, detected) et états des sous-systèmes.
+Sortie : Image BGR uint8 (BOARD_HEIGHT x BOARD_WIDTH x 3) pour affichage OpenCV.
+Étapes : Aimantation curseur -> rendu vue active -> barre d'outils/toast -> conversion BGR.
 """
 
 import math
@@ -34,10 +26,7 @@ from modules.features import ImageZoomViewer, LessonViewer, SystemManager
 
 
 class Button:
-    """
-    Interactive button element supporting rectangular hit-testing,
-    magnetic snapping, and smooth hover/active transitions.
-    """
+    """Bouton interactif gérant le test de collision rectangulaire et l'aimantation."""
 
     def __init__(
         self,
@@ -69,22 +58,22 @@ class Button:
         self.is_selected: bool = False
 
     def contains(self, u: float, v: float) -> bool:
-        """Inclusive point-in-rectangle collision test."""
+        """Test d'inclusion point-dans-rectangle (bornes incluses)."""
         iu, iv = int(round(u)), int(round(v))
         return (self.rect.left <= iu <= self.rect.right) and (self.rect.top <= iv <= self.rect.bottom)
 
     def distance_to(self, u: float, v: float) -> float:
-        """Euclidean distance from point (u, v) to the button center."""
+        """Distance euclidienne entre (u, v) et le centre du bouton."""
         cx, cy = self.rect.center
         return math.hypot(u - cx, v - cy)
 
 
-# Compatibility alias
+# Alias de compatibilité
 InteractiveElement = Button
 
 
 class ExcalidrawInterface:
-    """Complete Excalidraw-styled Whiteboard UI engine powered by Pygame and NumPy."""
+    """Moteur d'interface graphique style Excalidraw (Pygame + NumPy)."""
 
     def __init__(
         self,
@@ -94,13 +83,13 @@ class ExcalidrawInterface:
         self.width = width
         self.height = height
 
-        # Initialize Pygame subsystems if not already active
+        # Initialise Pygame si nécessaire
         if not pygame.get_init():
             pygame.init()
         if not pygame.font.get_init():
             pygame.font.init()
 
-        # Load Patrick Hand handwritten font
+        # Chargement de la police manuscrite Patrick Hand (ou repli système)
         font_path = settings.FONT_HANDWRITTEN
         if os.path.exists(font_path):
             self.font_title = pygame.font.Font(font_path, 52)
@@ -119,24 +108,24 @@ class ExcalidrawInterface:
             self.font_toast = pygame.font.SysFont("segoeprint", 18)
             self.font_badge = pygame.font.SysFont("segoeprint", 15)
 
-        # Main rendering surface
+        # Surface principale de rendu
         self.screen_surface = pygame.Surface((self.width, self.height))
 
-        # Core application subsystems
+        # Sous-systèmes applicatifs
         self.drawing_engine = DrawingEngine(width=width, height=height)
         self.zoom_viewer = ImageZoomViewer()
         self.lesson_viewer = LessonViewer(width=width, height=height)
         self.system_manager = SystemManager(self.zoom_viewer, self.lesson_viewer, self.drawing_engine)
 
-        # State management
+        # État courant de l'interface
         self.current_view: str = "MAIN"  # "MAIN", "DRAWING_VIEW", "LESSON_VIEW", "IMAGE_VIEW", "SETTINGS_VIEW"
         self.toast_message: str = "Bienvenue sur le Tableau Blanc Interactif (USTHB)"
         self.toast_timer: float = time.time() + 4.0
 
-        # Click ripple wave animation state: (x, y, start_time)
+        # Onde de clic (x, y, temps_début)
         self.active_ripples: List[Tuple[float, float, float]] = []
 
-        # Snapped pointer coordinates
+        # Coordonnées aimantées du pointeur
         self.snapped_u: float = float(width // 2)
         self.snapped_v: float = float(height // 2)
         self.is_snapped: bool = False
@@ -144,8 +133,8 @@ class ExcalidrawInterface:
         self._build_ui_layout()
 
     def _build_ui_layout(self) -> None:
-        """Create navigation toolbar, home cards, side palettes, and subview buttons."""
-        # 1. Top floating navigation pill (Centered at top)
+        """Construit la barre haute, les cartes d'accueil, la palette et les sous-vues."""
+        # 1. Barre de navigation flottante centrée en haut
         pill_w = 690
         pill_h = 76
         pill_x = (self.width - pill_w) // 2
@@ -253,7 +242,7 @@ class ExcalidrawInterface:
         ]
 
     def get_active_buttons(self) -> List[Button]:
-        """Return all interactive buttons currently active in the visible view."""
+        """Retourne tous les boutons interactifs de la vue courante."""
         buttons = list(self.nav_buttons)
         if self.current_view == "MAIN":
             buttons.extend(self.home_cards)
@@ -268,7 +257,7 @@ class ExcalidrawInterface:
         return buttons
 
     def set_view(self, view_name: str) -> None:
-        """Switch views and update toolbar active state."""
+        """Change de vue et met à jour le bouton actif dans la barre de navigation."""
         self.current_view = view_name
         self.drawing_engine.set_pen_state(False)
 
@@ -288,9 +277,7 @@ class ExcalidrawInterface:
                 btn.is_selected = False
 
     def update_hover(self, u: float, v: float) -> Optional[Button]:
-        """
-        Identify which button is hovered or magnetically targeted by pointer (u, v).
-        """
+        """Identifie le bouton survolé ou aimanté par le pointeur (u, v)."""
         buttons = self.get_active_buttons()
         hovered_button: Optional[Button] = None
         min_dist = float("inf")
@@ -316,9 +303,7 @@ class ExcalidrawInterface:
         return hovered_button
 
     def update_magnetic_snap(self, raw_u: float, raw_v: float, detected: bool) -> Tuple[float, float, Optional[str]]:
-        """
-        Calculate smooth magnetic snapped cursor coordinates.
-        """
+        """Calcule les coordonnées du curseur aimanté vers le centre du bouton ciblé."""
         if not detected:
             self.is_snapped = False
             self.snapped_u, self.snapped_v = raw_u, raw_v
@@ -338,22 +323,20 @@ class ExcalidrawInterface:
         return raw_u, raw_v, None
 
     def show_toast(self, message: str, duration_sec: float = 3.0) -> None:
-        """Display an Excalidraw floating toast at the bottom."""
+        """Affiche une notification flottante en bas de l'écran."""
         self.toast_message = message
         self.toast_timer = time.time() + duration_sec
 
     def trigger_click_ripple(self, u: float, v: float) -> None:
-        """Trigger an expanding circular ripple wave upon clicking."""
+        """Déclenche une onde circulaire de retour visuel au clic."""
         self.active_ripples.append((u, v, time.time()))
 
     # ==========================================================================
-    # Rendering Pipeline
+    # Pipeline de rendu
     # ==========================================================================
 
     def render(self, pointer: Dict[str, Union[bool, float, int]]) -> np.ndarray:
-        """
-        Render full Excalidraw frame and return as uint8 BGR NumPy array for OpenCV compatibility.
-        """
+        """Rend l'interface complète et retourne un tableau NumPy BGR uint8 pour OpenCV."""
         raw_u = float(pointer.get("u", self.width // 2))
         raw_v = float(pointer.get("v", self.height // 2))
         detected = bool(pointer.get("detected", False))
@@ -397,17 +380,17 @@ class ExcalidrawInterface:
         if detected:
             self._render_cursor(target_u, target_v)
 
-        # Convert Pygame RGB Surface to OpenCV BGR NumPy array
+        # Conversion surface Pygame RGB (W, H, 3) -> tableau NumPy BGR (H, W, 3)
         rgb_array = pygame.surfarray.array3d(self.screen_surface)
         bgr_array = np.transpose(rgb_array, (1, 0, 2))[:, :, ::-1].copy()
 
         return bgr_array
 
-    # Compatibility alias
+    # Alias de compatibilité
     render_frame_bgr = render
 
     def _render_top_pill(self) -> None:
-        """Render floating top navigation toolbar with soft shadow and icons."""
+        """Affiche la barre de navigation flottante avec ombre portée et icônes."""
         # Shadow
         shadow_rect = self.top_pill_rect.inflate(8, 6).move(0, 4)
         shadow_surf = pygame.Surface((shadow_rect.w, shadow_rect.h), pygame.SRCALPHA)
@@ -438,7 +421,7 @@ class ExcalidrawInterface:
             self._draw_simple_icon(btn.icon_name, btn.rect.centerx, btn.rect.top + 18, text_col)
 
     def _draw_simple_icon(self, icon_name: str, cx: int, cy: int, color: Tuple[int, int, int]) -> None:
-        """Draw minimalist vector icons."""
+        """Dessine des icônes vectorielles minimalistes dans la barre haute."""
         if icon_name == "home":
             pts = [(cx, cy - 8), (cx - 9, cy), (cx + 9, cy)]
             pygame.draw.polygon(self.screen_surface, color, pts)
@@ -468,7 +451,7 @@ class ExcalidrawInterface:
                 pygame.draw.line(self.screen_surface, color, (cx - dx, cy - dy), (cx + dx, cy + dy), 1)
 
     def _render_tracking_pill(self, detected: bool) -> None:
-        """Top-right indicator pill showing tracking status (Mockups 1 & 2)."""
+        """Pastille en haut à droite indiquant l'état du suivi ('Suivi actif' / 'Recherche...')."""
         pill_rect = pygame.Rect(self.width - 170, 24, 145, 42)
         # Background
         pygame.draw.rect(self.screen_surface, settings.EXCALI_CARD_BG, pill_rect, border_radius=14)
@@ -484,7 +467,7 @@ class ExcalidrawInterface:
         self.screen_surface.blit(txt_surf, (pill_rect.left + 36, pill_rect.centery - txt_surf.get_height() // 2))
 
     def _render_home_view(self) -> None:
-        """Render the Excalidraw Home Screen matching Mockup 2."""
+        """Affiche l'écran d'accueil avec les 4 cartes principales."""
         # 1. Title
         title_surf = self.font_title.render("Smart Whiteboard", True, settings.EXCALI_TEXT_MAIN)
         self.screen_surface.blit(title_surf, title_surf.get_rect(center=(self.width // 2, 160)))
@@ -545,7 +528,7 @@ class ExcalidrawInterface:
         self.screen_surface.blit(lbl_prv, (prev_box.right + 12, prev_box.centery - lbl_prv.get_height() // 2))
 
     def _draw_big_card_icon(self, icon_name: str, cx: int, cy: int, color: Tuple[int, int, int]) -> None:
-        """Render prominent icons inside home cards."""
+        """Dessine les icônes des cartes de l'écran d'accueil."""
         if icon_name == "pen":
             pygame.draw.line(self.screen_surface, color, (cx - 16, cy + 16), (cx + 16, cy - 16), 4)
             pygame.draw.polygon(self.screen_surface, color, [(cx - 20, cy + 20), (cx - 12, cy + 18), (cx - 18, cy + 12)])
@@ -568,7 +551,7 @@ class ExcalidrawInterface:
                 pygame.draw.line(self.screen_surface, color, (x1, y1), (x2, y2), 3)
 
     def _render_drawing_view(self) -> None:
-        """Render the Drawing Screen matching Mockup 1."""
+        """Affiche la vue Dessin Libre avec la palette verticale à gauche."""
         # 1. Blit user drawings surface
         self.screen_surface.blit(self.drawing_engine.get_surface(), (0, 0))
 
@@ -617,7 +600,7 @@ class ExcalidrawInterface:
         pygame.draw.polygon(self.screen_surface, undo_color, [(cx - 16, cy - 8), (cx - 9, cy - 14), (cx - 10, cy - 2)])
 
     def _render_lesson_view(self) -> None:
-        """Render Computer Vision teaching lesson sequence."""
+        """Affiche la vue Mini-Leçon et ses boutons de navigation."""
         bgr_canvas = np.full((self.height, self.width, 3), 255, dtype=np.uint8)
         self.lesson_viewer.render(bgr_canvas)
         rgb_canvas = bgr_canvas[:, :, ::-1]
@@ -633,7 +616,7 @@ class ExcalidrawInterface:
             self.screen_surface.blit(txt_surf, txt_surf.get_rect(center=btn.rect.center))
 
     def _render_image_view(self) -> None:
-        """Render image zoom viewer."""
+        """Affiche la vue Image & Zoom et ses boutons de contrôle."""
         bgr_canvas = np.full((self.height, self.width, 3), 255, dtype=np.uint8)
         self.zoom_viewer.render(bgr_canvas)
         rgb_canvas = bgr_canvas[:, :, ::-1]
@@ -649,7 +632,7 @@ class ExcalidrawInterface:
             self.screen_surface.blit(txt_surf, txt_surf.get_rect(center=btn.rect.center))
 
     def _render_settings_view(self) -> None:
-        """Render settings and recalibration screen."""
+        """Affiche l'écran Paramètres et Recalibration."""
         title_surf = self.font_title.render("Paramètres & Maintenance", True, settings.EXCALI_TEXT_MAIN)
         self.screen_surface.blit(title_surf, title_surf.get_rect(center=(self.width // 2, 160)))
 
@@ -668,7 +651,7 @@ class ExcalidrawInterface:
             self.screen_surface.blit(txt1, txt1.get_rect(center=(rect.centerx, rect.top + 45 if rect.h > 80 else rect.centery)))
 
     def _render_bottom_toast(self) -> None:
-        """Render bottom floating toast pill matching Mockup 1."""
+        """Affiche la pastille d'aide flottante en bas de l'écran."""
         if time.time() > self.toast_timer and self.current_view != "DRAWING_VIEW":
             return
 
@@ -698,7 +681,7 @@ class ExcalidrawInterface:
         self.screen_surface.blit(txt_surf, txt_surf.get_rect(center=pill_rect.center))
 
     def _render_ripples(self) -> None:
-        """Render expanding click wave ripple feedback."""
+        """Anime les ondes circulaires lors des clics."""
         now = time.time()
         remaining_ripples = []
 
@@ -716,7 +699,7 @@ class ExcalidrawInterface:
         self.active_ripples = remaining_ripples
 
     def _render_cursor(self, u: float, v: float) -> None:
-        """Render visible Excalidraw cursor: ring + inner purple dot."""
+        """Affiche le curseur visible du pointeur (anneau externe + point central)."""
         iu, iv = int(u), int(v)
         # Outer ring
         pygame.draw.circle(self.screen_surface, (40, 40, 40), (iu, iv), 16, 2)
@@ -724,5 +707,5 @@ class ExcalidrawInterface:
         pygame.draw.circle(self.screen_surface, settings.EXCALI_PURPLE, (iu, iv), 5)
 
 
-# Compatibility alias
+# Alias de compatibilité
 WhiteboardInterface = ExcalidrawInterface

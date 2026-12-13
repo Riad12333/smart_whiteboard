@@ -1070,15 +1070,6 @@ export const CameraStatusFloatingPanel: React.FC<{
             </Button>
           ))}
         </div>
-
-        <a
-          href="../index.html"
-          target="_blank"
-          rel="noreferrer"
-          className="block text-center text-xs py-2 rounded-lg border border-[var(--sc-border)] hover:bg-[var(--sc-bg)] font-medium"
-        >
-          Ouvrir panneau de calibration (Legacy)
-        </a>
       </div>
     </FloatingWindow>
   );

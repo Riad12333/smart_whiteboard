@@ -206,9 +206,16 @@ class VisionBridge {
   }
 
   private dispatchRemoteAction(event: "LEFT_CLICK" | "RIGHT_CLICK") {
-    const hovered = this.snapshot.pointer.hoveredTarget;
-    if (this.snapshot.mode === "REMOTE" && event === "LEFT_CLICK" && hovered) {
-      activateHandTarget(hovered as unknown as Element);
+    const { clientX, clientY, detected, hoveredTarget } = this.snapshot.pointer;
+    const elementAtPointer = detected ? document.elementFromPoint(clientX, clientY) : null;
+    const lessonScrollArea = elementAtPointer?.closest("[data-lesson-scroll]");
+    const lessonControl = elementAtPointer?.closest("[data-hand-target]");
+    const isLessonScrollGesture = Boolean(lessonScrollArea && !lessonControl);
+
+    // In the Lesson Studio, remote buttons scroll when the pointer is over
+    // scrollable content, but still click controls when it is over a control.
+    if (this.snapshot.mode === "REMOTE" && !isLessonScrollGesture && event === "LEFT_CLICK" && hoveredTarget) {
+      activateHandTarget(hoveredTarget as unknown as Element);
       return;
     }
     for (const cb of this.remoteListeners) {
@@ -278,10 +285,16 @@ class VisionBridge {
 
         if (this.snapshot.mode === "HAND_ML") {
           this.dwellTarget = null;
+          const elementAtPointer = document.elementFromPoint(this.smoothX, this.smoothY);
+          const overLessonScroll = Boolean(
+            elementAtPointer?.closest("[data-lesson-scroll]") &&
+            !elementAtPointer?.closest("[data-hand-target]")
+          );
           if (
             pinching &&
             !this.prevPinching &&
             resolved.hoveredTarget &&
+            !overLessonScroll &&
             resolved.hoveredTarget.dataset.action !== "radial-close" &&
             now >= this.pinchCooldownUntil
           ) {

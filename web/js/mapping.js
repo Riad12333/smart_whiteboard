@@ -1,9 +1,8 @@
 /**
- * Coordinate Mapping Module for Smart Interactive Whiteboard (Web Version).
- * 1-to-1 JavaScript port of modules/mapping.py:
- *   - Transforms detected camera pointer coordinates (x, y) into projected whiteboard pixel coordinates (u, v)
- *   - Uses the 3x3 homography matrix estimated by BoardCalibrator
- *   - Enriches pointer dictionary with mapped 'u' and 'v' conforming strictly to docs/PROTOCOL.md
+ * Rôle : Projection des coordonnées caméra (x, y) vers le repère tableau (u, v).
+ * Entrée : Coordonnées caméra ou objet pointeur détecté.
+ * Sortie : Coordonnées bornées [0, boardWidth] x [0, boardHeight] et objet pointeur enrichi.
+ * Étapes : Vérifier calibration -> appliquer homographie H (ou repli linéaire) -> borner.
  */
 
 import { transform_point_homography } from "./core_logic.js";
@@ -23,8 +22,7 @@ export class CoordinateMapper {
   }
 
   /**
-   * Map single camera point (x, y) to board canvas coordinates (u, v).
-   * Clamps coordinates strictly within [0, boardWidth] x [0, boardHeight].
+   * Projette un point caméra (x, y) en coordonnées tableau (u, v), bornées au canevas.
    * @param {number} x
    * @param {number} y
    * @returns {[number, number]} [u, v]
@@ -38,7 +36,7 @@ export class CoordinateMapper {
       return transform_point_homography(x, y, this.calibrator.H, [bw, bh]);
     }
 
-    // Fallback: direct linear proportional scaling
+    // Repli linéaire si non calibré (ignore la distorsion perspective)
     const fw = settings.camera.frame_width || 640;
     const fh = settings.camera.frame_height || 480;
 
@@ -52,10 +50,9 @@ export class CoordinateMapper {
   }
 
   /**
-   * Enrich pointer exchange dictionary with mapped board coordinates 'u' and 'v'.
-   * Conforms strictly to docs/PROTOCOL.md specification.
+   * Enrichit le dictionnaire pointeur avec les coordonnées tableau 'u' et 'v'.
    * @param {Object} pointerData
-   * @returns {Object} enriched pointer object
+   * @returns {Object} Objet pointeur enrichi
    */
   mapPointer(pointerData) {
     const result = { ...pointerData };

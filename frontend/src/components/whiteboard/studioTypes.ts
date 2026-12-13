@@ -80,7 +80,29 @@ export interface ImageObject extends BaseObject {
   rotation?: number;
 }
 
-export type CanvasObject = StrokeObject | ShapeObject | TextObject | StickyObject | ImageObject;
+export type LessonToolId = "dataset" | "pathfinding" | "sorting" | "matrix" | "image" | "calculator" | "equation" | "sql" | "logic";
+export type LessonMode = "demonstration" | "exploration" | "challenge";
+export interface LessonToolBlock {
+  id: string;
+  toolId: LessonToolId;
+  title: string;
+  mode: LessonMode;
+  difficulty: "beginner" | "intermediate" | "advanced";
+  showHints: boolean;
+  challenge: string;
+}
+export interface LessonToolObject extends BaseObject {
+  kind: "lessonTool";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  lessonId: string;
+  lessonTitle: string;
+  block: LessonToolBlock;
+}
+
+export type CanvasObject = StrokeObject | ShapeObject | TextObject | StickyObject | ImageObject | LessonToolObject;
 
 export interface StudioPage {
   id: string;

@@ -121,15 +121,6 @@ declare module "@vision/interaction.js" {
   ): { clientX: number; clientY: number; hoveredTarget: HTMLElement | null; snapped: boolean };
 }
 
-declare module "@vision/drawing.js" {
-  export const VISION_SAFE_PALETTE: {
-    BLACK: [number, number, number];
-    BLUE: [number, number, number];
-    RED: [number, number, number];
-    PURPLE: [number, number, number];
-  };
-}
-
 interface VisionPointerRaw {
   detected: boolean;
   x: number;

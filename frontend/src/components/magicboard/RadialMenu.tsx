@@ -595,17 +595,20 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                   Fin
                 </button>
               </div>
-              <label className="flex flex-col gap-1 text-xs text-[var(--ml-muted)]">
-                Taille <b className="text-[var(--ml-text)]">{strokeWidth} px</b>
-                <input data-hand-target=""
-                  type="range"
-                  min={1}
-                  max={40}
-                  value={strokeWidth}
-                  onChange={(e) => onChangeStrokeWidth(Number(e.target.value))}
-                  className="accent-[var(--ml-primary)]"
-                />
-              </label>
+              <div className="flex flex-col gap-2 text-xs text-[var(--ml-muted)]">
+                <span>Épaisseur du trait</span>
+                <div className="flex items-center gap-2">
+                  <button data-hand-target="" type="button" aria-label="Diminuer l'épaisseur"
+                    onClick={() => onChangeStrokeWidth(Math.max(1, strokeWidth - 1))}
+                    className="h-9 w-10 rounded-lg border border-[var(--ml-border)] bg-[var(--ml-surface)] text-lg font-bold text-[var(--ml-text)]">−</button>
+                  <div className="flex h-9 flex-1 items-center justify-center rounded-lg border border-[var(--ml-border)] bg-[var(--ml-surface)]">
+                    <span className="rounded-full bg-[var(--ml-text)]" style={{ width: Math.max(5, Math.min(30, strokeWidth)), height: Math.max(2, Math.min(12, strokeWidth / 2)) }} />
+                  </div>
+                  <button data-hand-target="" type="button" aria-label="Augmenter l'épaisseur"
+                    onClick={() => onChangeStrokeWidth(Math.min(40, strokeWidth + 1))}
+                    className="h-9 w-10 rounded-lg border border-[var(--ml-border)] bg-[var(--ml-surface)] text-lg font-bold text-[var(--ml-text)]">+</button>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 <button data-hand-target=""
                   type="button"
@@ -647,11 +650,17 @@ export const RadialMenu: React.FC<RadialMenuProps> = ({
                 <ImageIcon className="h-4 w-4" /> Images & Médias
               </h4>
               <p className="m-0 text-xs text-[var(--ml-muted)]">
-                Importez une image ou un PDF depuis votre ordinateur vers le tableau.
+                Importez une image ou un PDF. Pour une image, vous pouvez aussi la glisser-déposer directement sur le tableau.
               </p>
               <button data-hand-target=""
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  // Browsers only allow the native file picker from a trusted
+                  // user gesture. Hand-pinches are synthetic DOM clicks.
+                  if (!e.nativeEvent.isTrusted) {
+                    onToast("Le navigateur exige un clic souris pour ouvrir les fichiers. Vous pouvez aussi glisser-déposer une image directement sur le tableau.");
+                    return;
+                  }
                   onTriggerImageUpload();
                   onClose();
                 }}

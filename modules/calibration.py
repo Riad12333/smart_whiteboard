@@ -1,12 +1,8 @@
 """
-Camera-to-Board Geometric Calibration module (Step 5).
-Computes the 3x3 planar homography matrix using Direct Linear Transformation (DLT)
-via an 8x8 linear system solved with np.linalg.solve.
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
-
-NOTE: The DLT matrix construction, 8x8 system resolution, projective transformations,
-and reprojection error estimations are implemented completely from scratch using NumPy.
-No cv2.findHomography or cv2.warpPerspective functions are used.
+Rôle : Estimation d'homographie caméra-tableau (DLT), validation et calibration interactive.
+Entrée : 4 coins cliqués dans l'image caméra (HG, HD, BD, BG) et dimensions du tableau.
+Sortie : Matrice d'homographie 3x3 H, erreurs de reprojection (px) et fichier JSON.
+Étapes : Saisie des 4 coins -> résolution système 8x8 DLT -> validation -> sauvegarde JSON.
 """
 
 import json
@@ -26,50 +22,35 @@ from config import settings
 from modules.camera import CameraManager
 
 
+# ==============================================================================
+# 1. Estimation d'homographie DLT et projection (NumPy pur)
+# ==============================================================================
+
 def compute_homography_dlt(
     src_pts: np.ndarray, dst_pts: np.ndarray
 ) -> np.ndarray:
     """
-    Estimate 3x3 planar homography matrix H mapping src_pts (camera) to dst_pts (board)
-    using the Direct Linear Transformation (DLT) algorithm.
-
-    Each point pair (x_i, y_i) -> (u_i, v_i) provides 2 linear equations:
-      h11 * x + h12 * y + h13 - h31 * x * u - h32 * y * u = u
-      h21 * x + h22 * y + h23 - h31 * x * v - h32 * y * v = v
-    With 4 point pairs and setting h33 = 1, this forms an exact 8x8 linear system:
-      A * h = b
-    which is solved via np.linalg.solve(A, b).
-
-    :param src_pts: Array of 4 points in camera image, shape (4, 2).
-    :param dst_pts: Array of 4 corresponding points on board, shape (4, 2).
-    :return: 3x3 Homography matrix as float64 NumPy array.
+    Estime la matrice d'homographie plane 3x3 H par Direct Linear Transformation (DLT) :
+      h11*x + h12*y + h13 - h31*x*u - h32*y*u = u
+      h21*x + h22*y + h23 - h31*x*v - h32*y*v = v
+    Fixe h33 = 1 et résout le système linéaire 8x8 Ah = b.
+    Limite : échoue (matrice singulière) si 3 des 4 points sont colinéaires.
     """
     if len(src_pts) != 4 or len(dst_pts) != 4:
         raise ValueError("DLT requires exactly 4 corresponding point pairs.")
 
     A = []
     b = []
-
     for i in range(4):
         x, y = float(src_pts[i][0]), float(src_pts[i][1])
         u, v = float(dst_pts[i][0]), float(dst_pts[i][1])
-
-        # Equation for u
         A.append([x, y, 1.0, 0.0, 0.0, 0.0, -x * u, -y * u])
         b.append(u)
-
-        # Equation for v
         A.append([0.0, 0.0, 0.0, x, y, 1.0, -x * v, -y * v])
         b.append(v)
 
-    A_mat = np.array(A, dtype=np.float64)
-    b_vec = np.array(b, dtype=np.float64)
-
-    # Solve the 8x8 system
-    h = np.linalg.solve(A_mat, b_vec)
-
-    # Assemble 3x3 matrix with h33 = 1.0
-    H = np.array(
+    h = np.linalg.solve(np.array(A, dtype=np.float64), np.array(b, dtype=np.float64))
+    return np.array(
         [
             [h[0], h[1], h[2]],
             [h[3], h[4], h[5]],
@@ -78,22 +59,14 @@ def compute_homography_dlt(
         dtype=np.float64,
     )
 
-    return H
-
 
 def transform_point_homography(
     x: float, y: float, H: np.ndarray
 ) -> Tuple[float, float]:
-    """
-    Apply planar homography to map point (x, y) to (u, v).
-      [s*u, s*v, s]^T = H * [x, y, 1]^T
-      u = (H[0,0]*x + H[0,1]*y + H[0,2]) / s
-      v = (H[1,0]*x + H[1,1]*y + H[1,2]) / s
-      where s = H[2,0]*x + H[2,1]*y + H[2,2]
-    """
+    """Projette (x, y) vers (u, v) par division homogène par s = H[2,:] . [x, y, 1]."""
     s = H[2, 0] * x + H[2, 1] * y + H[2, 2]
     if abs(s) < 1e-9:
-        s = 1e-9  # Prevent division by zero
+        s = 1e-9  # Évite la division par zéro près de la ligne d'horizon
 
     u = (H[0, 0] * x + H[0, 1] * y + H[0, 2]) / s
     v = (H[1, 0] * x + H[1, 1] * y + H[1, 2]) / s
@@ -106,45 +79,39 @@ def evaluate_calibration_error(
     H: np.ndarray,
     validation_pairs: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
 ) -> Dict[str, float]:
-    """
-    Evaluate geometric reprojection accuracy:
-      1. Training corner error (DLT fitting error).
-      2. Validation error on independent test points across the board.
-    Returns honest measured pixel errors.
-    """
-    # 1. Training error on the 4 corners
+    """Calcule les erreurs euclidiennes de reprojection (px) sur les coins et points de validation."""
     corner_errors = []
     for (x, y), (u, v) in zip(src_pts, dst_pts):
         u_est, v_est = transform_point_homography(x, y, H)
-        err = float(np.hypot(u_est - u, v_est - v))
-        corner_errors.append(err)
+        corner_errors.append(float(np.hypot(u_est - u, v_est - v)))
 
     results = {
         "mean_corner_error_px": float(np.mean(corner_errors)),
         "max_corner_error_px": float(np.max(corner_errors)),
     }
 
-    # 2. Validation points error (if provided)
     if validation_pairs:
         val_errors = []
         for (vx, vy), (vu, vv) in validation_pairs:
             u_est, v_est = transform_point_homography(vx, vy, H)
-            err = float(np.hypot(u_est - vu, v_est - vv))
-            val_errors.append(err)
-
+            val_errors.append(float(np.hypot(u_est - vu, v_est - vv)))
         results["mean_validation_error_px"] = float(np.mean(val_errors))
         results["max_validation_error_px"] = float(np.max(val_errors))
 
     return results
 
 
+# ==============================================================================
+# 2. État de calibration et persistance JSON
+# ==============================================================================
+
 class BoardCalibrator:
-    """Manages board calibration workflow, corner selection, and persistence."""
+    """Gère les correspondances de coins, le calcul DLT de H et la sauvegarde JSON."""
 
     def __init__(self, save_path: str = settings.CALIBRATION_DATA_PATH):
         self.save_path = save_path
-        self.src_corners: List[List[float]] = []  # Camera image points
-        self.dst_corners: List[List[float]] = [   # Board coordinate corners
+        self.src_corners: List[List[float]] = []
+        self.dst_corners: List[List[float]] = [
             [0.0, 0.0],
             [float(settings.BOARD_WIDTH), 0.0],
             [float(settings.BOARD_WIDTH), float(settings.BOARD_HEIGHT)],
@@ -153,12 +120,10 @@ class BoardCalibrator:
         self.H: Optional[np.ndarray] = None
         self.is_calibrated: bool = False
         self.last_metrics: Dict[str, float] = {}
-
-        # Attempt to auto-load existing calibration
         self.load()
 
     def set_camera_corners(self, corners: List[List[float]]) -> bool:
-        """Set the 4 camera corners in clockwise order (TL, TR, BR, BL) and compute H."""
+        """Calcule H depuis 4 coins caméra (sens horaire : HG, HD, BD, BG) et évalue l'erreur."""
         if len(corners) != 4:
             return False
 
@@ -170,8 +135,7 @@ class BoardCalibrator:
             self.H = compute_homography_dlt(src_arr, dst_arr)
             self.is_calibrated = True
 
-            # Evaluate reprojection accuracy with center validation point
-            # Generate synthetic validation pair using inverse homography
+            # Validation aller-retour via l'homographie inverse (vérifie le conditionnement numérique)
             H_inv = np.linalg.inv(self.H)
             val_pairs = []
             for b_pt in settings.VALIDATION_BOARD_POINTS:
@@ -192,7 +156,7 @@ class BoardCalibrator:
             return False
 
     def save(self) -> bool:
-        """Persist calibration parameters and homography matrix to JSON."""
+        """Sauvegarde les coins, la matrice H et les métriques d'erreur en JSON."""
         if not self.is_calibrated or self.H is None:
             print("[BoardCalibrator] Cannot save: not calibrated.")
             return False
@@ -219,7 +183,7 @@ class BoardCalibrator:
             return False
 
     def load(self) -> bool:
-        """Load saved calibration data from disk."""
+        """Charge une calibration sauvegardée depuis le fichier JSON."""
         if not os.path.exists(self.save_path):
             return False
 
@@ -241,16 +205,14 @@ class BoardCalibrator:
             return False
 
 
+# ==============================================================================
+# 3. Outil interactif de calibration (fenêtre OpenCV)
+# ==============================================================================
+
 def run_interactive_calibration() -> None:
     """
-    Interactive corner selection and calibration tool (Step 5).
-    Allows clicking 4 corners on the camera view to define the projected whiteboard area.
-    Controls:
-      - Left Click: select corner (1: Top-Left, 2: Top-Right, 3: Bottom-Right, 4: Bottom-Left)
-      - [r] : Reset selected corners
-      - [a] : Auto-apply default bounds (quick test at home)
-      - [s] : Save calibration to disk
-      - [q] or [ESC] : Quit
+    Interface interactive de sélection des 4 coins (fenêtre OpenCV + souris).
+    Commandes : Clic gauche (HG->HD->BD->BG), [r] réinitialiser, [a] auto, [s] sauver, [q]/ESC quitter.
     """
     cam = CameraManager()
     if not cam.open():
@@ -260,31 +222,21 @@ def run_interactive_calibration() -> None:
     calibrator = BoardCalibrator()
     clicked_points: List[Tuple[int, int]] = []
     window_name = "Whiteboard Calibration - Click 4 Corners (TL -> TR -> BR -> BL)"
-
-    corner_labels = [
-        "1. Top-Left",
-        "2. Top-Right",
-        "3. Bottom-Right",
-        "4. Bottom-Left",
-    ]
+    corner_labels = ["1. Top-Left", "2. Top-Right", "3. Bottom-Right", "4. Bottom-Left"]
 
     def mouse_callback(event, x, y, flags, param):
-        if event == cv2.EVENT_LBUTTONDOWN:
-            if len(clicked_points) < 4:
-                clicked_points.append((x, y))
-                print(f"[Calibration] Point {len(clicked_points)} selected: ({x}, {y})")
-                if len(clicked_points) == 4:
-                    calibrator.set_camera_corners(clicked_points)
+        if event == cv2.EVENT_LBUTTONDOWN and len(clicked_points) < 4:
+            clicked_points.append((x, y))
+            print(f"[Calibration] Point {len(clicked_points)} selected: ({x}, {y})")
+            if len(clicked_points) == 4:
+                calibrator.set_camera_corners(clicked_points)
 
     cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(window_name, mouse_callback)
 
     print("\n--- Whiteboard Calibration Controls ---")
     print(" Click 4 corners on camera feed in order: TL -> TR -> BR -> BL")
-    print(" [r] : Reset selected points")
-    print(" [a] : Auto-apply default test corners")
-    print(" [s] : Save calibration to config/calibration_data.json")
-    print(" [q] : Exit")
+    print(" [r] : Reset selected points | [a] : Auto-apply | [s] : Save | [q] : Exit")
     print("----------------------------------------\n")
 
     try:
@@ -294,19 +246,11 @@ def run_interactive_calibration() -> None:
                 break
 
             display = frame.copy()
-
-            # Draw clicked points and connecting polygon
             for idx, pt in enumerate(clicked_points):
                 cv2.circle(display, pt, 6, settings.COLOR_GREEN, -1)
                 cv2.putText(
-                    display,
-                    corner_labels[idx],
-                    (pt[0] + 10, pt[1] - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    settings.COLOR_YELLOW,
-                    1,
-                    cv2.LINE_AA,
+                    display, corner_labels[idx], (pt[0] + 10, pt[1] - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, settings.COLOR_YELLOW, 1, cv2.LINE_AA,
                 )
 
             if len(clicked_points) >= 2:
@@ -315,7 +259,6 @@ def run_interactive_calibration() -> None:
                 if len(clicked_points) == 4:
                     cv2.line(display, clicked_points[3], clicked_points[0], settings.COLOR_GREEN, 2)
 
-            # Top instructions bar
             cv2.rectangle(display, (5, 5), (settings.FRAME_WIDTH - 5, 45), (0, 0, 0), -1)
             if len(clicked_points) < 4:
                 msg = f"Click corner: {corner_labels[len(clicked_points)]} | [a] Auto-fill | [r] Reset"
@@ -326,7 +269,6 @@ def run_interactive_calibration() -> None:
                 color = settings.COLOR_GREEN
 
             cv2.putText(display, msg, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
-
             cv2.imshow(window_name, display)
             key = cv2.waitKey(20) & 0xFF
 
@@ -344,7 +286,6 @@ def run_interactive_calibration() -> None:
             elif key == ord("s"):
                 if calibrator.is_calibrated:
                     calibrator.save()
-
     finally:
         cam.release()
         cv2.destroyAllWindows()

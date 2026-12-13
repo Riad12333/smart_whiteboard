@@ -1,16 +1,8 @@
 """
-Free drawing engine module with Excalidraw-inspired Sketchy styling (Step 8).
-Features:
-  - Custom Bresenham line rasterization from scratch (pure NumPy/Python)
-  - Hand-drawn "sketchy" stroke variation (Excalidraw-like organic feel)
-  - Multi-stroke history with full Undo/Redo stacks
-  - 4 safe colors (No green/skin tones): Black, Blue, Red, Purple
-  - 3 thicknesses + Eraser
-  - Pen toggle state ("Stylo posé / levé")
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
-
-NOTE: The line algorithm, thick brush rasterization, and sketchy perturbation
-are implemented purely from scratch in Python/NumPy without high-level drawing libraries.
+Rôle : Moteur de dessin libre avec rastérisation Bresenham et historique Undo/Redo.
+Entrée : Coordonnées tableau (u, v), état du stylo, couleur et épaisseur.
+Sortie : Surface Pygame transparente et buffer NumPy (H, W, 3) mis à jour.
+Étapes : État stylo -> rastérisation Bresenham -> tracé circulaire -> historique Undo/Redo.
 """
 
 import math
@@ -29,11 +21,7 @@ from config import settings
 
 
 def bresenham_line(x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int]]:
-    """
-    Generate all integer coordinates between (x0, y0) and (x1, y1)
-    using Bresenham's Line Algorithm from scratch.
-    Uses purely integer arithmetic.
-    """
+    """Génère les coordonnées entières entre (x0, y0) et (x1, y1) via l'algorithme de Bresenham."""
     points: List[Tuple[int, int]] = []
     dx = abs(x1 - x0)
     dy = -abs(y1 - y0)
@@ -66,7 +54,7 @@ def draw_thick_segment_numpy(
     color: Tuple[int, int, int],
     thickness: int = settings.PEN_MEDIUM_THICKNESS,
 ) -> None:
-    """Draw a thick round segment onto NumPy array (H, W, 3) using Bresenham."""
+    """Dessine un segment épais circulaire sur le tableau NumPy (H, W, 3) via Bresenham."""
     h, w = canvas.shape[:2]
     pts = bresenham_line(x0, y0, x1, y1)
     r = max(1, thickness // 2)
@@ -84,12 +72,12 @@ def draw_thick_segment_numpy(
                 canvas[ny, nx] = color
 
 
-# Compatibility alias for Step 8 unit tests
+# Alias de compatibilité pour les tests unitaires
 draw_thick_segment_custom = draw_thick_segment_numpy
 
 
 class Stroke:
-    """Represents a continuous stroke containing sequential points, color, and thickness."""
+    """Représente un trait continu (liste de points, couleur, épaisseur, mode gomme)."""
 
     def __init__(
         self,
@@ -107,13 +95,7 @@ class Stroke:
 
 
 class DrawingEngine:
-    """
-    Manages whiteboard drawing canvas with Pygame & NumPy interoperability:
-      - Pen Up / Pen Down toggle state
-      - Excalidraw safe colors (Black, Blue, Red, Purple)
-      - Eraser & Undo/Redo history
-      - Pure NumPy array access for testing and inspection
-    """
+    """Gère le canevas de dessin (Pygame + buffer NumPy), couleurs, gomme et Undo/Redo."""
 
     def __init__(
         self,
@@ -125,14 +107,14 @@ class DrawingEngine:
         self.height = height
         self.bg_color = bg_color
 
-        # Drawing canvas Pygame surface (RGBA with transparency for overlay)
+        # Surface Pygame transparente pour superposition sur l'interface
         self.surface = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
         self.surface.fill((0, 0, 0, 0))
 
-        # Internal pure NumPy canvas buffer (H, W, 3)
+        # Buffer NumPy interne (H, W, 3)
         self._canvas = np.full((self.height, self.width, 3), self.bg_color, dtype=np.uint8)
 
-        # Drawing state
+        # État du dessin
         self.is_pen_down: bool = False
         self.current_color: Tuple[int, int, int] = settings.COLOR_DRAW_PURPLE
         self.current_thickness: int = settings.PEN_MEDIUM_THICKNESS
@@ -144,11 +126,11 @@ class DrawingEngine:
 
     @property
     def canvas(self) -> np.ndarray:
-        """NumPy array representation of the drawn canvas (H, W, 3)."""
+        """Représentation NumPy du canevas dessiné (H, W, 3)."""
         return self._canvas
 
     def set_pen_state(self, is_down: bool) -> None:
-        """Set pen down (drawing) or up (hovering)."""
+        """Passe le stylo en mode posé (dessin) ou levé (survol)."""
         if self.is_pen_down == is_down:
             return
 
@@ -160,12 +142,12 @@ class DrawingEngine:
             self._active_stroke = None
 
     def toggle_pen(self) -> bool:
-        """Toggle Pen Down <-> Pen Up."""
+        """Bascule Stylo posé <-> Stylo levé."""
         self.set_pen_state(not self.is_pen_down)
         return self.is_pen_down
 
     def add_point(self, u: float, v: float) -> None:
-        """Add new point, apply subtle sketchy jitter, and render segment."""
+        """Ajoute un point au trait actif et trace le segment correspondant."""
         if not self.is_pen_down:
             return
 
@@ -198,7 +180,7 @@ class DrawingEngine:
                     pygame.draw.circle(self.surface, (0, 0, 0, 0), (px, py), self._active_stroke.thickness // 2)
                 draw_thick_segment_numpy(self._canvas, prev_x, prev_y, x, y, self.bg_color, self._active_stroke.thickness)
             else:
-                # Excalidraw sketchy rasterization: subtle Bresenham interpolation with organic brush
+                # Rastérisation continue par Bresenham et brosse circulaire
                 pts = bresenham_line(prev_x, prev_y, x, y)
                 r = max(1, self._active_stroke.thickness // 2)
                 for px, py in pts:
@@ -238,12 +220,12 @@ class DrawingEngine:
         self._canvas[:] = self.bg_color
 
     def redraw_surface(self) -> None:
-        """Re-render all strokes onto both transparent Pygame surface and NumPy canvas."""
+        """Redessine tous les traits sur la surface Pygame et le buffer NumPy."""
         self.surface.fill((0, 0, 0, 0))
         self._canvas[:] = self.bg_color
         for stroke in self.strokes:
             if stroke.is_eraser:
-                # Eraser segments
+                # Segments de gomme
                 if len(stroke.points) == 1:
                     pygame.draw.circle(self.surface, (0, 0, 0, 0), stroke.points[0], stroke.thickness // 2)
                     draw_thick_segment_numpy(self._canvas, stroke.points[0][0], stroke.points[0][1], stroke.points[0][0], stroke.points[0][1], self.bg_color, stroke.thickness)

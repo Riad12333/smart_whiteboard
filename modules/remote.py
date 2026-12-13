@@ -1,13 +1,8 @@
 """
-Remote control event listener, debouncing, and keyboard mapping module (Step 6).
-Maps physical presentation clicker buttons or keyboard simulation keys to standard click events:
-  - "Next"     -> "LEFT_CLICK"
-  - "Previous" -> "RIGHT_CLICK"
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
-
-NOTE: The anti-repeat debounce timer, scancode mapping table, and event dispatching
-are implemented from scratch in Python. OpenCV's cv2.waitKeyEx() is used exclusively
-to read extended keyboard/HID input scancodes from the window message queue.
+Rôle : Écoute des événements télécommande/clavier, anti-rebond et mapping en clics.
+Entrée : Code touche brut (scancode issu de cv2.waitKeyEx).
+Sortie : Événement normalisé ("LEFT_CLICK", "RIGHT_CLICK" ou None).
+Étapes : Lecture code touche -> filtrage anti-rebond -> traduction Next/Previous.
 """
 
 import sys
@@ -26,10 +21,7 @@ from config import settings
 
 
 class RemoteHandler:
-    """
-    Translates raw keyboard or presentation remote keycodes into standard events:
-    "LEFT_CLICK" | "RIGHT_CLICK" | None, with configurable anti-repeat debounce.
-    """
+    """Traduit les codes touches bruts en clics ('LEFT_CLICK' | 'RIGHT_CLICK' | None) avec anti-rebond."""
 
     def __init__(
         self,
@@ -51,20 +43,16 @@ class RemoteHandler:
 
     def process_key(self, raw_keycode: int) -> Optional[str]:
         """
-        Process a raw keycode (from cv2.waitKeyEx or keyboard event).
-        Returns:
-          "LEFT_CLICK"  : When Next / Right Arrow / Page Down is pressed.
-          "RIGHT_CLICK" : When Previous / Left Arrow / Page Up is pressed.
-          None          : When no relevant key is pressed or event is within debounce period.
+        Traite un code touche brut (cv2.waitKeyEx) avec temporisation anti-rebond.
+        Retourne 'LEFT_CLICK' (Next), 'RIGHT_CLICK' (Previous) ou None.
         """
-        # No key pressed
         if raw_keycode in (-1, 255, 0):
             return None
 
         self._last_raw_keycode = raw_keycode
         now = time.perf_counter()
 
-        # Check for Next / Left-click triggers
+        # Bouton Next -> clic gauche
         if raw_keycode in self.next_keycodes:
             if (now - self._last_event_time) >= self.debounce_sec:
                 self._last_event_time = now
@@ -72,7 +60,7 @@ class RemoteHandler:
                 return "LEFT_CLICK"
             return None
 
-        # Check for Previous / Right-click triggers
+        # Bouton Previous -> clic droit
         if raw_keycode in self.prev_keycodes:
             if (now - self._last_event_time) >= self.debounce_sec:
                 self._last_event_time = now
@@ -83,34 +71,31 @@ class RemoteHandler:
         return None
 
     def add_custom_keycode(self, keycode: int, action: str) -> None:
-        """Dynamically register a newly discovered hardware remote keycode."""
+        """Enregistre dynamiquement un nouveau code touche matériel."""
         if action == "LEFT_CLICK":
             self.next_keycodes.add(keycode)
         elif action == "RIGHT_CLICK":
             self.prev_keycodes.add(keycode)
 
     def get_last_event(self) -> Optional[str]:
-        """Return the most recently generated event."""
+        """Retourne le dernier événement généré."""
         return self._last_event
 
     def get_last_raw_keycode(self) -> int:
-        """Return the raw integer value of the last pressed key."""
+        """Retourne le dernier code touche brut reçu."""
         return self._last_raw_keycode
 
     def reset(self) -> None:
-        """Reset debounce timer and state."""
+        """Réinitialise le timer anti-rebond et l'état."""
         self._last_event_time = 0.0
         self._last_event = None
         self._last_raw_keycode = -1
 
 
 def run_remote_identifier() -> None:
-    """
-    Interactive diagnostic tool to identify actual keycodes emitted by
-    a physical presentation remote or keyboard simulation keys (Step 6).
-    """
+    """Outil de diagnostic interactif pour identifier les codes touches d'une télécommande."""
     remote = RemoteHandler()
-    window_name = "Remote Key Identifier - Step 6 (Press remote or keyboard keys)"
+    window_name = "Remote Key Identifier (Press remote or keyboard keys)"
     canvas = np.zeros((450, 750, 3), dtype=np.uint8)
 
     cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
@@ -182,7 +167,7 @@ def run_remote_identifier() -> None:
 
             cv2.imshow(window_name, canvas)
 
-            # Wait for key using waitKeyEx to capture extended 32-bit scancodes
+            # waitKeyEx capture les scancodes étendus 32 bits (flèches, PageUp/PageDown)
             key = cv2.waitKeyEx(50)
 
             if key not in (-1, 255, 0):

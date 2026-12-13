@@ -98,6 +98,21 @@ CALIBRATION_DATA_PATH: str = str(_cal.get("calibration_data_path", "config/calib
 DEFAULT_CAMERA_CORNERS: List[List[float]] = _cal.get(
     "default_camera_corners", [[60.0, 40.0], [580.0, 40.0], [580.0, 440.0], [60.0, 440.0]]
 )
+# Checkerboard calibration (ported from calibration/whiteboard_project (4))
+CALIB_MODE: str = str(_cal.get("mode", "ask"))                # "ask" (choice screen) | "auto" | "manual"
+CALIB_PATTERN_PRINTED: List[int] = list(_cal.get("pattern_printed", [5, 7]))      # inner corners (cols, rows), TP4
+CALIB_PATTERN_PROJECTED: List[int] = list(_cal.get("pattern_projected", [9, 6]))  # inner corners (cols, rows)
+CALIB_SQUARE_MM: float = float(_cal.get("square_mm", 30.0))   # MEASURE: printed square side (mm)
+CALIB_BOARD_SIZE_MM: List[float] = list(_cal.get("board_size_mm", [1200.0, 900.0]))  # MEASURE: board W x H (mm)
+CALIB_CORNER_MARGIN_MM: float = float(_cal.get("corner_margin_mm", 0.0))  # pattern edge -> board edge (mm)
+CALIB_FRAMES: int = int(_cal.get("calib_frames", 8))          # detections averaged (median) per corner
+CALIB_INTRINSICS_PATH: str = str(_cal.get("intrinsics_path", "config/calib.npz"))
+CALIB_MAX_ERROR_PX: float = float(_cal.get("max_error_px", 4.0))  # mean error above this = repeat
+CALIB_CAPTURE_DELAY_S: float = float(_cal.get("capture_delay_s", 1.2))   # manual: time to move the hand away
+CALIB_SETTLE_DELAY_S: float = float(_cal.get("settle_delay_s", 1.5))     # auto: let the checkerboard display settle
+CALIB_LOST_TIMEOUT_S: float = float(_cal.get("lost_timeout_s", 15.0))    # manual: checkerboard lost -> back to wait
+CALIB_AUTO_TIMEOUT_S: float = float(_cal.get("auto_timeout_s", 40.0))    # auto: give up if never detected
+CALIB_RESULT_DISPLAY_S: float = float(_cal.get("result_display_s", 3.0)) # result screen duration
 VALIDATION_BOARD_POINTS: List[List[float]] = _cal.get(
     "validation_board_points",
     [[640.0, 360.0], [320.0, 180.0], [960.0, 180.0], [320.0, 540.0], [960.0, 540.0]]

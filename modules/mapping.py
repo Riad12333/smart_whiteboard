@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 
 from config import settings
-from modules.calibration import BoardCalibrator, transform_point_homography
+from modules.calibration import BoardCalibrator
 
 
 class CoordinateMapper:
@@ -42,7 +42,7 @@ class CoordinateMapper:
         If not calibrated, applies direct proportional scaling as a fallback.
         """
         if self.is_calibrated:
-            u, v = transform_point_homography(x, y, self.calibrator.H)
+            u, v = self.calibrator.map_point(x, y)  # undistort (if calib.npz) + homography
         else:
             # Fallback: direct linear scaling
             u = (x / float(settings.FRAME_WIDTH)) * float(settings.BOARD_WIDTH)

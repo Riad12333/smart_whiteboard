@@ -29,7 +29,7 @@ from config import settings
 from modules.camera import CameraManager
 from modules.detection import SkinColorCalibrator, PointerStabilizer, detect_pointer
 from modules.detection_ml import HandMLDetector
-from modules.calibration import BoardCalibrator
+from modules.calibration import BoardCalibrator, CalibrationSession
 from modules.mapping import CoordinateMapper
 from modules.remote import RemoteHandler
 from modules.interface import WhiteboardInterface
@@ -293,6 +293,7 @@ class SmartWhiteboardApplication:
         self.mouse_coords: List[int] = [settings.BOARD_WIDTH // 2, settings.BOARD_HEIGHT // 2]
         self.mouse_click_event: Optional[str] = None
         self.is_running: bool = False
+        self.calib_session: Optional[CalibrationSession] = None   # in-app board calibration
 
         self._setup_windows()
 
@@ -329,6 +330,7 @@ class SmartWhiteboardApplication:
         print("  [d] : Afficher / Masquer le Dashboard Technique")
         print("  [f] : Plein Écran")
         print("  [c] : Recalibrer la couleur de peau (mode SKIN)")
+        print("  [k] : Calibration camera -> tableau (automatique / manuelle)")
         print("  [q] ou [ESC] : Quitter l'application")
         print("-----------------------------------------\n")
 
@@ -340,8 +342,19 @@ class SmartWhiteboardApplication:
 
                 # 1. Process keyboard & presentation remote input
                 key = cv2.waitKeyEx(15)
+
+                # Board calibration screen has priority (Esc cancels it instead of quitting)
+                if self.calib_session is not None:
+                    self._calibration_step(key)
+                    continue
+
                 if key in (ord("q"), ord("Q"), 27):
                     break
+
+                # 'k' starts the camera -> board calibration
+                elif key in (ord("k"), ord("K")):
+                    self.start_calibration()
+                    continue
 
                 # 'm' cycles: HAND_ML -> MARKER -> SKIN -> HAND_ML
                 elif key in (ord("m"), ord("M")):
@@ -454,6 +467,9 @@ class SmartWhiteboardApplication:
                 action = self.interaction.process_interaction(pointer, remote_event)
                 if action:
                     print(f"[Interaction] Action: {action} ({self.interaction.last_action_message})")
+                if action == "RECALIBRATE":
+                    self.start_calibration()
+                    continue
 
                 # 4. Measure Loop FPS
                 dt = time.perf_counter() - loop_start
@@ -487,6 +503,47 @@ class SmartWhiteboardApplication:
             print("\n[Application] Interruption utilisateur.")
         finally:
             self.shutdown()
+
+    def start_calibration(self) -> None:
+        """Open the in-app calibration screen (method of calibration/whiteboard_project (4))."""
+        print("[Calibration] Ecran de calibration ouvert.")
+        self.calib_session = CalibrationSession(self.board_calibrator, has_camera=self.has_camera)
+
+    def _calibration_step(self, key: int) -> None:
+        """One frame of the calibration screen: input -> session.update -> board + camera preview.
+        Never blocks: the checkerboard is detected in a background thread."""
+        session = self.calib_session
+        event = self.remote.process_key(key)
+        click_xy = None
+        if self.mouse_click_event is not None:
+            event = self.mouse_click_event
+            click_xy = (self.mouse_coords[0], self.mouse_coords[1])
+            self.mouse_click_event = None
+
+        frame = None
+        if self.has_camera:
+            ret, raw = self.camera.read_frame()
+            if ret and raw is not None:
+                frame = raw
+                self.board_calibrator.ensure_intrinsics(frame.shape)
+
+        session.update(frame, event, key, click_xy)
+        cv2.imshow(settings.MAIN_WINDOW_NAME, session.render())
+        preview = session.preview(frame)
+        if preview is not None:
+            cv2.imshow(settings.DASHBOARD_WINDOW_NAME, preview)
+
+        if not session.active:
+            self.calib_session = None
+            if not self.show_dashboard:
+                try:
+                    cv2.destroyWindow(settings.DASHBOARD_WINDOW_NAME)
+                except cv2.error:
+                    pass
+            if self.board_calibrator.is_calibrated and self.ml_detector is not None:
+                self.ml_detector.set_board_polygon(self.board_calibrator.src_corners)
+            self.stabilizer.reset()   # old smoothed position is in the previous mapping
+            print("[Calibration] Retour a l'application.")
 
     def shutdown(self) -> None:
         """Release all hardware and GUI resources cleanly."""

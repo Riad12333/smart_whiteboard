@@ -342,7 +342,12 @@ class HandMLDetector:
                 if hand_res is None:
                     continue
 
-                bbox_coords, landmarks, conf = hand_res
+                # MPHandPose returns one flat array (OpenCV Zoo format):
+                # [0:4] bbox x1,y1,x2,y2 | [4:67] 21 screen landmarks (x,y,z) | [67:130] world landmarks
+                # [130] handedness | [131] confidence
+                bbox_coords = hand_res[0:4].reshape(2, 2)
+                landmarks = hand_res[4:67].reshape(21, 3).copy()
+                conf = float(hand_res[131])
 
                 # Scale coordinates back to original frame size if downscaled
                 if scale != 1.0 and scale > 0.1:

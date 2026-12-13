@@ -18,20 +18,76 @@
     "dashboard_window_name": "Technical Supervisor Dashboard (Camera & Telemetry)"
   },
   "palette": {
-    "excali_bg": [251, 251, 252],
-    "excali_grid_dot": [218, 222, 229],
-    "excali_card_bg": [255, 255, 255],
-    "excali_card_border": [40, 40, 40],
-    "excali_purple": [105, 101, 219],
-    "excali_purple_dark": [92, 86, 223],
-    "excali_purple_light": [238, 237, 254],
-    "excali_blue": [25, 113, 194],
-    "color_draw_black": [30, 30, 30],
-    "color_draw_blue": [25, 113, 194],
-    "color_draw_red": [224, 49, 49],
-    "color_draw_purple": [103, 65, 217],
-    "excali_text_main": [30, 30, 30],
-    "excali_text_muted": [115, 115, 125]
+    "excali_bg": [
+      251,
+      251,
+      252
+    ],
+    "excali_grid_dot": [
+      218,
+      222,
+      229
+    ],
+    "excali_card_bg": [
+      255,
+      255,
+      255
+    ],
+    "excali_card_border": [
+      40,
+      40,
+      40
+    ],
+    "excali_purple": [
+      105,
+      101,
+      219
+    ],
+    "excali_purple_dark": [
+      92,
+      86,
+      223
+    ],
+    "excali_purple_light": [
+      238,
+      237,
+      254
+    ],
+    "excali_blue": [
+      25,
+      113,
+      194
+    ],
+    "color_draw_black": [
+      30,
+      30,
+      30
+    ],
+    "color_draw_blue": [
+      25,
+      113,
+      194
+    ],
+    "color_draw_red": [
+      224,
+      49,
+      49
+    ],
+    "color_draw_purple": [
+      103,
+      65,
+      217
+    ],
+    "excali_text_main": [
+      30,
+      30,
+      30
+    ],
+    "excali_text_muted": [
+      115,
+      115,
+      125
+    ]
   },
   "pen_thickness": {
     "thin": 3,
@@ -48,18 +104,68 @@
   "calibration": {
     "calibration_data_path": "config/calibration_data.json",
     "default_camera_corners": [
-      [60.0, 40.0],
-      [580.0, 40.0],
-      [580.0, 440.0],
-      [60.0, 440.0]
+      [
+        60.0,
+        40.0
+      ],
+      [
+        580.0,
+        40.0
+      ],
+      [
+        580.0,
+        440.0
+      ],
+      [
+        60.0,
+        440.0
+      ]
     ],
     "validation_board_points": [
-      [640.0, 360.0],
-      [320.0, 180.0],
-      [960.0, 180.0],
-      [320.0, 540.0],
-      [960.0, 540.0]
-    ]
+      [
+        640.0,
+        360.0
+      ],
+      [
+        320.0,
+        180.0
+      ],
+      [
+        960.0,
+        180.0
+      ],
+      [
+        320.0,
+        540.0
+      ],
+      [
+        960.0,
+        540.0
+      ]
+    ],
+    "mode": "ask",
+    "pattern_printed": [
+      5,
+      7
+    ],
+    "pattern_projected": [
+      9,
+      6
+    ],
+    "square_mm": 30.0,
+    "board_size_mm": [
+      1200.0,
+      900.0
+    ],
+    "corner_margin_mm": 0.0,
+    "calib_frames": 8,
+    "intrinsics_path": "config/calib.npz",
+    "max_error_px": 4.0,
+    "capture_delay_s": 1.2,
+    "settle_delay_s": 1.5,
+    "lost_timeout_s": 15.0,
+    "auto_timeout_s": 40.0,
+    "result_display_s": 3.0
   },
   "detection_skin": {
     "skin_cr_min": 133,
@@ -104,8 +210,29 @@
   },
   "remote": {
     "debounce_sec": 0.25,
-    "next_keycodes": [2555904, 83, 2228224, 86, 110, 78, 100, 68, 32],
-    "prev_keycodes": [2424832, 2490368, 81, 2162688, 85, 112, 80, 103, 71, 8]
+    "next_keycodes": [
+      2555904,
+      83,
+      2228224,
+      86,
+      110,
+      78,
+      100,
+      68,
+      32
+    ],
+    "prev_keycodes": [
+      2424832,
+      2490368,
+      81,
+      2162688,
+      85,
+      112,
+      80,
+      103,
+      71,
+      8
+    ]
   },
   "features": {
     "default_lesson_image": "assets/lesson_diagram.png",

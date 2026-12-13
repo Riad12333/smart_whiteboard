@@ -1,0 +1,5 @@
+opencv-python
+numpy
+pillow
+# optionnel (--os-click) :
+# pyautogui

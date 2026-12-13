@@ -144,6 +144,7 @@
       ]
     ],
     "mode": "ask",
+    "calibrate_on_start": "if_missing",
     "pattern_printed": [
       5,
       7

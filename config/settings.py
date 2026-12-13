@@ -113,6 +113,9 @@ CALIB_SETTLE_DELAY_S: float = float(_cal.get("settle_delay_s", 1.5))     # auto:
 CALIB_LOST_TIMEOUT_S: float = float(_cal.get("lost_timeout_s", 15.0))    # manual: checkerboard lost -> back to wait
 CALIB_AUTO_TIMEOUT_S: float = float(_cal.get("auto_timeout_s", 40.0))    # auto: give up if never detected
 CALIB_RESULT_DISPLAY_S: float = float(_cal.get("result_display_s", 3.0)) # result screen duration
+# Start-up: "if_missing" = automatic calibration when no calibration is saved (first start),
+#           "always" = automatic calibration at every start, "never" = only on demand ('k' / button)
+CALIB_ON_START: str = str(_cal.get("calibrate_on_start", "if_missing"))
 VALIDATION_BOARD_POINTS: List[List[float]] = _cal.get(
     "validation_board_points",
     [[640.0, 360.0], [320.0, 180.0], [960.0, 180.0], [320.0, 540.0], [960.0, 540.0]]

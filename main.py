@@ -297,6 +297,13 @@ class SmartWhiteboardApplication:
 
         self._setup_windows()
 
+        # First start (no saved calibration) -> automatic calibration with the projected checkerboard
+        on_start = settings.CALIB_ON_START
+        if self.has_camera and (on_start == "always"
+                                or (on_start == "if_missing" and not self.board_calibrator.is_calibrated)):
+            print("[Calibration] Aucune calibration enregistree : calibration automatique au demarrage.")
+            self.calib_session = CalibrationSession(self.board_calibrator, has_camera=True, mode="auto")
+
     def _setup_windows(self) -> None:
         """Create and configure OpenCV windows."""
         # 1. Main Projected Surface Window

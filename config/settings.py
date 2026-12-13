@@ -99,7 +99,7 @@ DEFAULT_CAMERA_CORNERS: List[List[float]] = _cal.get(
     "default_camera_corners", [[60.0, 40.0], [580.0, 40.0], [580.0, 440.0], [60.0, 440.0]]
 )
 # Checkerboard calibration (ported from calibration/whiteboard_project (4))
-CALIB_MODE: str = str(_cal.get("mode", "ask"))                # "ask" (choice screen) | "auto" | "manual"
+CALIB_MODE: str = str(_cal.get("mode", "ask"))                # "ask" (choice screen) | "auto" | "manual" | "click"
 CALIB_PATTERN_PRINTED: List[int] = list(_cal.get("pattern_printed", [5, 7]))      # inner corners (cols, rows), TP4
 CALIB_PATTERN_PROJECTED: List[int] = list(_cal.get("pattern_projected", [9, 6]))  # inner corners (cols, rows)
 CALIB_SQUARE_MM: float = float(_cal.get("square_mm", 30.0))   # MEASURE: printed square side (mm)

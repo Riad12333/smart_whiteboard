@@ -287,6 +287,16 @@ class BoardCalibrator:
         return transform_point_homography(ux, uy, self.H)
 
     # ---------------- homography ----------------
+    def snapshot(self) -> Dict:
+        """Copy of the current calibration, to restore it if a new one is worse."""
+        return {"H": None if self.H is None else self.H.copy(), "metrics": dict(self.last_metrics),
+                "method": self.method, "src": [list(p) for p in self.src_corners],
+                "ok": self.is_calibrated}
+
+    def restore(self, snap: Dict) -> None:
+        self.H, self.last_metrics, self.method = snap["H"], snap["metrics"], snap["method"]
+        self.src_corners, self.is_calibrated = snap["src"], snap["ok"]
+
     def _set_result(self, H: np.ndarray, metrics: Dict[str, float], method: str) -> None:
         self.H = H
         self.last_metrics = metrics
@@ -466,6 +476,7 @@ class AsyncDetector:
 
 
 WHITE, BLACK = (255, 255, 255), (0, 0, 0)
+CORNER_FR = {"tl": "HAUT-GAUCHE", "tr": "HAUT-DROIT", "br": "BAS-DROIT", "bl": "BAS-GAUCHE"}
 GREEN, RED, DARK = (47, 122, 10), (32, 0, 176), (40, 40, 40)
 
 
@@ -477,7 +488,10 @@ class CalibrationSession:
         collected without any action ("projected" method).
       - MANUAL: one printed checkerboard placed in the 4 corners (TL, TR, BR, BL), same
         orientation; NEXT starts the capture of each corner ("printed" method).
-    Both end with the normalized DLT, the validation errors, and saving the result.
+      - CLICK (fallback): the operator clicks the 4 board corners in the camera preview.
+        Exact fit with 4 points, so no independent validation: last resort only.
+    The checkerboard modes end with the normalized DLT and the validation errors. A result
+    above CALIB_MAX_ERROR_PX does NOT replace a previous good calibration.
     Controls: NEXT (left click) = choose / validate, PREVIOUS (right click) or Esc = cancel.
     """
 
@@ -497,12 +511,16 @@ class CalibrationSession:
             self._finish("Pas de camera : calibration impossible.", ok=False)
             return
         mode = mode or settings.CALIB_MODE
-        if mode in ("auto", "manual"):
+        if mode in ("auto", "manual", "click"):
             self._start(mode)
 
     # ---------------------------------------------------------------- state
     def _start(self, mode: str) -> None:
         self.mode = mode
+        if mode == "click":
+            self.state, self.clicks, self.msg = "click", [], ""
+            self.pattern = tuple(settings.CALIB_PATTERN_PRINTED)
+            return
         auto = mode == "auto"
         self.pattern = tuple(settings.CALIB_PATTERN_PROJECTED if auto else settings.CALIB_PATTERN_PRINTED)
         self.samples: List[np.ndarray] = []
@@ -524,20 +542,44 @@ class CalibrationSession:
         """Leave without touching the current calibration."""
         self.active = False
 
-    def _apply(self, metrics: Dict[str, float]) -> None:
-        self.cal.save()
-        m = metrics
+    def _compute(self, fn, *args) -> None:
+        """Run a calibration method, then keep or reject its result."""
+        snap = self.cal.snapshot()
+        try:
+            metrics = fn(*args)
+        except Exception as e:
+            self.cal.restore(snap)
+            self._finish("Echec du calcul : %s" % e, ok=False)
+            return
+        self._apply(metrics, snap)
+
+    def _apply(self, m: Dict[str, float], snap: Dict) -> None:
+        """Save a good result. A bad one (mean error >= CALIB_MAX_ERROR_PX) is rejected if a
+        previous calibration exists; with no previous one it is kept (better than nothing)."""
         ok = m["mean_corner_error_px"] < settings.CALIB_MAX_ERROR_PX
         check = "leave-one-corner-out" if self.mode == "manual" else "controle 4 coins"
-        self._finish("Calibration %s\nerreur moyenne %.2f px   max %.2f px\n(%s : %.2f px)"
-                     % ("OK" if ok else "MAUVAISE - recommencez", m["mean_corner_error_px"],
-                        m["max_corner_error_px"], check, m["mean_validation_error_px"]), ok)
+        errors = ("erreur moyenne %.2f px   max %.2f px\n(%s : %.2f px)"
+                  % (m["mean_corner_error_px"], m["max_corner_error_px"], check, m["mean_validation_error_px"]))
+        if ok:
+            self.cal.save()
+            self._finish("Calibration OK\n" + errors, ok=True)
+        elif snap["ok"]:
+            self.cal.restore(snap)
+            print("[Calibration] Resultat rejete : ancienne calibration conservee.")
+            self._finish("Calibration MAUVAISE - recommencez\n" + errors
+                         + "\nAncienne calibration conservee", ok=False)
+        else:
+            self.cal.save()
+            self._finish("Calibration MAUVAISE - recommencez\n" + errors
+                         + "\n(gardee faute de mieux : aucune calibration precedente)", ok=False)
 
     # ---------------------------------------------------------------- update
     def update(self, frame: Optional[np.ndarray], event: Optional[str], key: int = -1,
-               click_xy: Optional[Tuple[int, int]] = None) -> bool:
+               click_xy: Optional[Tuple[int, int]] = None,
+               preview_xy: Optional[Tuple[int, int]] = None) -> bool:
         """Advance one frame. event = "LEFT_CLICK" | "RIGHT_CLICK" | None.
-        click_xy = mouse position on the board canvas for a mouse click. Returns self.active."""
+        click_xy = mouse click on the board canvas; preview_xy = mouse click on the camera
+        preview (camera pixels, used by the CLICK mode). Returns self.active."""
         now = time.time()
         if key == 27 or event == "RIGHT_CLICK":
             if self.state == "done":
@@ -547,10 +589,28 @@ class CalibrationSession:
             return self.active
 
         if self.state == "choose":
-            if key == ord("1") or (event == "LEFT_CLICK" and (click_xy is None or click_xy[0] < self.W // 2)):
+            third = None if click_xy is None else min(2, int(3 * click_xy[0] / self.W))
+            if key == ord("1") or (event == "LEFT_CLICK" and third in (None, 0)):
                 self._start("auto")
-            elif key == ord("2") or (event == "LEFT_CLICK" and click_xy is not None):
+            elif key == ord("2") or (event == "LEFT_CLICK" and third == 1):
                 self._start("manual")
+            elif key == ord("3") or (event == "LEFT_CLICK" and third == 2):
+                self._start("click")
+            return self.active
+
+        if self.state == "click":
+            if key in (ord("r"), ord("R")):
+                self.clicks = []
+            elif preview_xy is not None and len(self.clicks) < 4:
+                self.clicks.append((int(preview_xy[0]), int(preview_xy[1])))
+                if len(self.clicks) == 4:
+                    if self.cal.set_camera_corners(self.clicks):
+                        self.cal.save()
+                        self._finish("Calibration par 4 clics enregistree\n"
+                                     "(4 points : ajustement exact,\npas de validation independante)", ok=True)
+                    else:
+                        self.clicks = []
+                        self.msg = "Points invalides - recommencez"
             return self.active
 
         if self.state == "done":
@@ -602,10 +662,7 @@ class CalibrationSession:
                 self.step += 1
                 self.samples = []
                 if self.step == 4:
-                    try:
-                        self._apply(self.cal.calibrate_corners(self.items, self.pattern))
-                    except Exception as e:
-                        self._finish("Echec du calcul : %s" % e, ok=False)
+                    self._compute(self.cal.calibrate_corners, self.items, self.pattern)
                 else:
                     self.state, self.msg = "wait", ""
             return
@@ -618,10 +675,7 @@ class CalibrationSession:
         self.msg = "Damier detecte"
         self.samples.append(orient_corners(c))
         if len(self.samples) >= N:
-            try:
-                self._apply(self.cal.calibrate_projected(self.samples, self.pattern))
-            except Exception as e:
-                self._finish("Echec du calcul : %s" % e, ok=False)
+            self._compute(self.cal.calibrate_projected, self.samples, self.pattern)
 
     # ---------------------------------------------------------------- drawing
     def render(self) -> np.ndarray:
@@ -631,16 +685,17 @@ class CalibrationSession:
         if self.state == "choose":
             img = np.full((H, W, 3), 245, np.uint8)
             _text_center(img, "Calibration camera -> tableau", int(0.14 * H), DARK, 1.2, 3)
-            for i, (title, sub) in enumerate((("1. AUTOMATIQUE", "damier affiche a l'ecran,\naucune action"),
-                                              ("2. MANUEL", "damier imprime pose\ndans les 4 coins"))):
-                x0 = int(W * (0.06 + 0.47 * i))
-                x1 = x0 + int(W * 0.41)
+            for i, (title, sub) in enumerate((("1. AUTOMATIQUE", "damier affiche\na l'ecran,\naucune action"),
+                                              ("2. MANUEL", "damier imprime\npose dans\nles 4 coins"),
+                                              ("3. CLIC 4 COINS", "secours :\ncliquer les coins\ndans l'apercu"))):
+                x0 = int(W * (0.04 + 0.32 * i))
+                x1 = x0 + int(W * 0.28)
                 cv2.rectangle(img, (x0, int(0.28 * H)), (x1, int(0.78 * H)), (255, 255, 255), -1)
                 cv2.rectangle(img, (x0, int(0.28 * H)), (x1, int(0.78 * H)), GREEN if i == 0 else DARK, 3)
                 panel = img[int(0.28 * H):int(0.78 * H), x0:x1]
-                _text_center(panel, title, int(0.17 * H), GREEN if i == 0 else DARK, 1.1, 3)
+                _text_center(panel, title, int(0.15 * H), GREEN if i == 0 else DARK, 0.9, 2)
                 _text_center(panel, sub, int(0.33 * H), DARK, 0.8, 2)
-            _text_center(img, "NEXT = automatique | clic / touches 1-2 = choisir | PREVIOUS / Echap = annuler",
+            _text_center(img, "NEXT = automatique | clic / touches 1-2-3 = choisir | PREVIOUS / Echap = annuler",
                          int(0.88 * H), DARK, 0.6, 1)
             return img
 
@@ -648,6 +703,23 @@ class CalibrationSession:
             img = np.full((H, W, 3), 30, np.uint8)
             _text_center(img, self.msg, H // 2, (120, 230, 120) if self.ok else (90, 90, 255), 1.0, 2)
             _text_center(img, "NEXT / clic = retour", int(0.85 * H), (200, 200, 200), 0.6, 1)
+            return img
+
+        if self.mode == "click":
+            # big numbered markers in the board corners, easy to see and click in the preview
+            img = np.full((H, W, 3), 255, np.uint8)
+            for i, (x, y) in enumerate(((0, 0), (W - 1, 0), (W - 1, H - 1), (0, H - 1))):
+                done = i < len(self.clicks)
+                cv2.circle(img, (x, y), 60, GREEN if done else (48, 59, 255), -1)
+                cv2.putText(img, str(i + 1), (min(max(x, 18), W - 40), min(max(y + 10, 40), H - 14)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.1, WHITE, 3, cv2.LINE_AA)
+            nxt = CORNER_FR[CORNERS[min(len(self.clicks), 3)][0]]
+            _text_center(img, "Mode secours : cliquez les 4 coins de l'ecran\n"
+                              "dans la fenetre CAMERA (1 -> 4)\n\nProchain : coin %d %s\n\n"
+                              "r = recommencer  -  PREVIOUS / Echap = annuler"
+                         % (len(self.clicks) + 1, nxt), H // 2, BLACK, 0.85, 2)
+            _text_center(img, self.msg or "4 points = ajustement exact : erreur non mesurable",
+                         int(0.9 * H), RED, 0.6, 1)
             return img
 
         if self.mode == "auto":
@@ -659,7 +731,7 @@ class CalibrationSession:
 
         img = np.full((H, W, 3), 255, np.uint8)   # white background = good contrast
         key = CORNERS[min(self.step, 3)][0]
-        name = {"tl": "HAUT-GAUCHE", "tr": "HAUT-DROIT", "br": "BAS-DROIT", "bl": "BAS-GAUCHE"}[key]
+        name = CORNER_FR[key]
         if self.state == "wait":
             # dashed frame: where to put the checkerboard (removed during capture)
             cols, rows = self.pattern
@@ -685,13 +757,23 @@ class CalibrationSession:
         vis = frame.copy()
         if self.overlay is not None and self.state != "choose":
             cv2.drawChessboardCorners(vis, self.pattern, self.overlay.reshape(-1, 1, 2).astype(np.float32), True)
+        if self.state == "click":
+            for i, p in enumerate(self.clicks):
+                cv2.circle(vis, p, 6, (0, 255, 0), -1)
+                if i:
+                    cv2.line(vis, self.clicks[i - 1], p, (0, 255, 0), 2)
+            if len(self.clicks) < 4:
+                _put(vis, "Cliquez ici : coin %d %s" % (len(self.clicks) + 1,
+                     CORNER_FR[CORNERS[len(self.clicks)][0]]), 80, (255, 255, 0))
         if self.state == "done" and self.cal.is_calibrated:
             cv2.polylines(vis, [np.array(self.cal.src_corners, np.int32).reshape(-1, 1, 2)], True, (0, 255, 255), 2)
         label = {"choose": "Choisissez le mode", "done": "Termine"}.get(
-            self.state, "Calibration %s" % ("automatique" if self.mode == "auto" else "manuelle"))
+            self.state, "Calibration %s" % {"auto": "automatique", "manual": "manuelle",
+                                            "click": "par clics (secours)"}.get(self.mode, ""))
         _put(vis, label, 28)
-        _put(vis, "Damier detecte" if self.found else "Damier non detecte", 54,
-             (0, 255, 0) if self.found else (0, 0, 255))
+        if self.mode in ("auto", "manual"):
+            _put(vis, "Damier detecte" if self.found else "Damier non detecte", 54,
+                 (0, 255, 0) if self.found else (0, 0, 255))
         return vis
 
 
@@ -713,7 +795,13 @@ def run_interactive_calibration(mode: Optional[str] = None) -> None:
         elif event == cv2.EVENT_RBUTTONDOWN:
             click["xy"] = "right"
 
+    def on_preview(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            click["pv"] = (x, y)
+
     cv2.setMouseCallback(win, on_mouse)
+    cv2.namedWindow(pv, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(pv, on_preview)
     try:
         while session.active:
             frame = None
@@ -731,8 +819,9 @@ def run_interactive_calibration(mode: Optional[str] = None) -> None:
                 event, xy = "LEFT_CLICK", click["xy"]
             elif key in (ord(" "), 65363, 2555904, 65366, 2228224):   # space / right arrow / page down
                 event = "LEFT_CLICK"
+            pv_xy = click.pop("pv", None)
             click["xy"] = None
-            session.update(frame, event, key, xy)
+            session.update(frame, event, key, xy, pv_xy)
             cv2.imshow(win, session.render())
             vis = session.preview(frame)
             if vis is not None:
@@ -801,7 +890,7 @@ def run_intrinsics_calibration() -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Whiteboard calibration")
     ap.add_argument("--intrinsics", action="store_true", help="run the TP4 intrinsics calibration")
-    ap.add_argument("--mode", choices=["auto", "manual"], help="skip the mode choice screen")
+    ap.add_argument("--mode", choices=["auto", "manual", "click"], help="skip the mode choice screen")
     args = ap.parse_args()
     if args.intrinsics:
         run_intrinsics_calibration()

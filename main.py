@@ -294,6 +294,7 @@ class SmartWhiteboardApplication:
         self.mouse_click_event: Optional[str] = None
         self.is_running: bool = False
         self.calib_session: Optional[CalibrationSession] = None   # in-app board calibration
+        self.preview_click: Optional[Tuple[int, int]] = None        # click in the camera preview
 
         self._setup_windows()
 
@@ -303,6 +304,7 @@ class SmartWhiteboardApplication:
                                 or (on_start == "if_missing" and not self.board_calibrator.is_calibrated)):
             print("[Calibration] Aucune calibration enregistree : calibration automatique au demarrage.")
             self.calib_session = CalibrationSession(self.board_calibrator, has_camera=True, mode="auto")
+            self._bind_preview_clicks()
 
     def _setup_windows(self) -> None:
         """Create and configure OpenCV windows."""
@@ -515,6 +517,18 @@ class SmartWhiteboardApplication:
         """Open the in-app calibration screen (method of calibration/whiteboard_project (4))."""
         print("[Calibration] Ecran de calibration ouvert.")
         self.calib_session = CalibrationSession(self.board_calibrator, has_camera=self.has_camera)
+        self._bind_preview_clicks()
+
+    def _bind_preview_clicks(self) -> None:
+        """Camera preview window receives the clicks of the 4-click fallback mode
+        (OpenCV: namedWindow / setMouseCallback, window and mouse events only)."""
+        def on_preview_mouse(event, x, y, flags, param):
+            if event == cv2.EVENT_LBUTTONDOWN:
+                self.preview_click = (x, y)
+
+        self.preview_click = None
+        cv2.namedWindow(settings.DASHBOARD_WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
+        cv2.setMouseCallback(settings.DASHBOARD_WINDOW_NAME, on_preview_mouse)
 
     def _calibration_step(self, key: int) -> None:
         """One frame of the calibration screen: input -> session.update -> board + camera preview.
@@ -534,7 +548,8 @@ class SmartWhiteboardApplication:
                 frame = raw
                 self.board_calibrator.ensure_intrinsics(frame.shape)
 
-        session.update(frame, event, key, click_xy)
+        preview_xy, self.preview_click = self.preview_click, None
+        session.update(frame, event, key, click_xy, preview_xy)
         cv2.imshow(settings.MAIN_WINDOW_NAME, session.render())
         preview = session.preview(frame)
         if preview is not None:

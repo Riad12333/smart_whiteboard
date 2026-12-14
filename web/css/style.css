@@ -1,0 +1,490 @@
+/*
+ * Excalidraw-Inspired Style for Smart Interactive Whiteboard Web Version (Partie 5)
+ * Local Caveat font, dot grid, floating pill toolbars, >= 90px snap targets,
+ * vision-safe palette, ARIA focus states, and mobile/touch responsiveness.
+ */
+
+@font-face {
+  font-family: "Caveat";
+  src: url("../assets/fonts/Caveat-Regular.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  --excali-bg: #fbfbfc;
+  --excali-grid-dot: #dadee5;
+  --excali-card-bg: #ffffff;
+  --excali-border: #282828;
+  --excali-purple: #6965db;
+  --excali-purple-dark: #5c56df;
+  --excali-purple-light: #eeedfe;
+  --excali-blue: #1971c2;
+  --color-draw-black: #1e1e1e;
+  --color-draw-blue: #1971c2;
+  --color-draw-red: #e03131;
+  --color-draw-purple: #6741d9;
+  --text-main: #1e1e1e;
+  --text-muted: #73737d;
+  --font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--excali-bg);
+  background-image: radial-gradient(var(--excali-grid-dot) 1.5px, transparent 1.5px);
+  background-size: 24px 24px;
+  font-family: var(--font-family);
+  color: var(--text-main);
+}
+
+#app-container {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#board-canvas {
+  display: block;
+  background-color: transparent;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  border: 1px solid rgba(40, 40, 40, 0.15);
+  border-radius: 6px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Floating Top Toolbar Pill (with safety margin from screen top edge) */
+.top-toolbar {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  background: var(--excali-card-bg);
+  border: 1.5px solid var(--excali-border);
+  border-radius: 36px;
+  padding: 6px 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  z-index: 50;
+  max-width: 94vw;
+}
+
+/* Compact size in MOUSE mode */
+.tool-btn {
+  min-width: 72px;
+  min-height: 36px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 20px;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+/* Enlarged targets (>= 90px) when body has .hand-mode (Main or Marqueur) */
+body.hand-mode .tool-btn {
+  min-width: 94px;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 14px;
+}
+
+body.hand-mode .side-btn {
+  min-width: 100px;
+  min-height: 44px;
+  font-size: 13px;
+}
+
+body.hand-mode .color-swatch {
+  width: 44px;
+  height: 44px;
+}
+
+.tool-btn:hover,
+.tool-btn.snap-hover,
+.tool-btn.hand-hover {
+  background: var(--excali-purple-light);
+  color: var(--excali-purple-dark);
+  border-color: var(--excali-purple);
+  transform: scale(1.06);
+}
+
+.tool-btn:focus-visible {
+  outline: 3px solid var(--excali-blue);
+  outline-offset: 2px;
+}
+
+.tool-btn.active {
+  background: var(--excali-purple);
+  color: #ffffff;
+}
+
+/* Mode Switcher Pill Group */
+.mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f3f5;
+  border-radius: 24px;
+  padding: 3px;
+  border: 1px solid #dee2e6;
+}
+
+.mode-btn {
+  min-width: 68px;
+  min-height: 32px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 18px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+body.hand-mode .mode-btn {
+  min-width: 92px;
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.mode-btn:hover,
+.mode-btn.hand-hover {
+  background: var(--excali-purple-light);
+  border-color: var(--excali-purple);
+  transform: scale(1.05);
+}
+
+.mode-btn.active {
+  background: var(--excali-purple);
+  color: #ffffff;
+}
+
+/* Global Hand Cursor Overlay (covers entire viewport above everything) */
+#hand-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+/* Small Camera Preview Window (PiP) */
+.camera-preview-card {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: #1e1e1e;
+  border: 2px solid var(--excali-border);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  z-index: 48;
+  display: none;
+  flex-direction: column;
+}
+
+.camera-preview-card.visible {
+  display: flex;
+}
+
+.camera-preview-header {
+  background: rgba(30, 30, 30, 0.92);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+#camera-preview {
+  display: block;
+  width: 214px;
+  height: 160px;
+  background: #111;
+}
+
+/* Left Floating Drawing Panel (Colors, Thickness, Undo/Redo) */
+.side-panel {
+  position: absolute;
+  left: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--excali-card-bg);
+  border: 1.5px solid var(--excali-border);
+  border-radius: 18px;
+  padding: 12px 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  z-index: 45;
+}
+
+.side-panel.visible {
+  display: flex;
+}
+
+.panel-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  justify-items: center;
+}
+
+.color-swatch {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.color-swatch:hover,
+.color-swatch.snap-hover,
+.color-swatch.hand-hover {
+  transform: scale(1.15);
+}
+
+.color-swatch.active {
+  border-color: var(--excali-border);
+  box-shadow: 0 0 0 3px var(--excali-purple-light);
+}
+
+.side-btn {
+  min-width: 90px;
+  min-height: 38px;
+  background: #f8f9fa;
+  border: 1px solid #dee2e6;
+  border-radius: 12px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.side-btn:hover,
+.side-btn.snap-hover,
+.side-btn.hand-hover {
+  background: var(--excali-purple-light);
+  border-color: var(--excali-purple);
+  transform: scale(1.04);
+}
+
+.side-btn.active {
+  background: var(--excali-purple);
+  color: #ffffff;
+  border-color: var(--excali-purple-dark);
+}
+
+/* Sub-toolbar for Images Zoom & Lesson Navigation */
+.sub-toolbar {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  gap: 8px;
+  background: var(--excali-card-bg);
+  border: 1.5px solid var(--excali-border);
+  border-radius: 26px;
+  padding: 6px 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  z-index: 45;
+}
+
+.sub-toolbar.visible {
+  display: flex;
+}
+
+/* Inspector Modal */
+.inspector-modal {
+  display: none;
+  position: absolute;
+  top: 76px;
+  right: 20px;
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(10px);
+  border: 1.5px solid var(--excali-border);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  width: 320px;
+  z-index: 60;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.inspector-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(40, 40, 40, 0.1);
+  font-weight: 700;
+  color: var(--excali-purple-dark);
+}
+
+.inspector-header button {
+  background: transparent;
+  border: none;
+  font-size: 16px;
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.key-box {
+  background: #f1f3f5;
+  border: 1px solid #ced4da;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0;
+  font-family: monospace;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* HUD Telemetry Card */
+.hud-card {
+  position: absolute;
+  bottom: 20px;
+  left: 20px;
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(8px);
+  border: 1.5px solid var(--excali-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  font-size: 12px;
+  line-height: 1.5;
+  z-index: 40;
+  min-width: 250px;
+}
+
+.hud-title {
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 4px;
+  color: var(--excali-purple-dark);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.hud-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.badge-green { background: #d3f9d8; color: #2b8a3e; }
+.badge-blue { background: #d0ebff; color: #1971c2; }
+.badge-yellow { background: #fff3bf; color: #f08c00; }
+.badge-red { background: #ffe3e3; color: #c92a2a; }
+
+.privacy-toast {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(238, 237, 254, 0.96);
+  border: 1px solid var(--excali-purple);
+  color: var(--excali-purple-dark);
+  border-radius: 20px;
+  padding: 6px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 2px 8px rgba(105, 101, 219, 0.15);
+  z-index: 45;
+}
+
+.privacy-toast button {
+  background: transparent;
+  border: none;
+  font-weight: 700;
+  color: var(--excali-purple-dark);
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+/* Mobile & Tablet Responsive Layout */
+@media (max-width: 768px) {
+  .top-toolbar {
+    top: 8px;
+    padding: 4px 8px;
+    gap: 4px;
+    border-radius: 16px;
+  }
+  .tool-btn {
+    min-width: 68px;
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .side-panel {
+    left: 8px;
+    padding: 8px 6px;
+  }
+  .hud-card {
+    display: none; /* Save screen space on mobile */
+  }
+  .privacy-toast {
+    top: auto;
+    bottom: 70px;
+    width: 90vw;
+    font-size: 11px;
+  }
+}

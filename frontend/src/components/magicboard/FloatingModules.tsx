@@ -285,11 +285,10 @@ export const LibraryFloatingPanel: React.FC<{
                   setShowSearch((v) => !v);
                   if (showSearch) setSearch("");
                 }}
-                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                  showSearch
+                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${showSearch
                     ? "bg-[var(--sc-accent)] text-white"
                     : "text-[var(--sc-text-secondary)] hover:bg-[var(--sc-surface)]"
-                }`}
+                  }`}
                 title="Rechercher un cours"
                 aria-label="Rechercher un cours"
               >
@@ -325,11 +324,10 @@ export const LibraryFloatingPanel: React.FC<{
                 return (
                   <div
                     key={c.id}
-                    className={`rounded-xl border transition-colors ${
-                      isSelected
+                    className={`rounded-xl border transition-colors ${isSelected
                         ? "border-[var(--sc-accent)]/50 bg-[var(--sc-surface)] shadow-sm"
                         : "border-transparent bg-[var(--sc-surface)]/70 hover:border-[var(--sc-border)]"
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center gap-1 p-1.5">
                       <button
@@ -453,9 +451,8 @@ export const AttendanceFloatingPanel: React.FC<{
   const roomPin = deriveRoomPin(sessionId, secret, slot);
 
   const baseAppUrl = `${window.location.origin}${window.location.pathname}`;
-  const checkInUrl = `${baseAppUrl}#/checkin?s=${encodeURIComponent(sessionId)}&k=${encodeURIComponent(secret)}&t=${slot}&sig=${sig}${
-    geoLock ? `&g=${encodeURIComponent(geoLock)}` : ""
-  }`;
+  const checkInUrl = `${baseAppUrl}#/checkin?s=${encodeURIComponent(sessionId)}&k=${encodeURIComponent(secret)}&t=${slot}&sig=${sig}${geoLock ? `&g=${encodeURIComponent(geoLock)}` : ""
+    }`;
 
   // Rotation automatique toutes les 15 secondes
   useEffect(() => {
@@ -854,7 +851,7 @@ export const RecordingTimerFloatingPanel: React.FC<{
   };
 
   const deleteRecording = async (recId: string) => {
-    await idbDeleteFile(recId).catch(() => {});
+    await idbDeleteFile(recId).catch(() => { });
     const next = RecordingService.list().filter((r) => r.id !== recId);
     RecordingService.saveAll(next);
     setRecordings(next);
@@ -1076,23 +1073,17 @@ export const CameraStatusFloatingPanel: React.FC<{
         </div>
 
         <div className="pt-2 border-t border-[var(--sc-border)] space-y-1.5">
-          <div className="flex gap-1.5 sc-action-group">
-            <Button
-              size="sm"
-              variant={snap.mappingMode === "SELFIE" ? "primary" : "secondary"}
-              className="flex-1 text-[11px]"
-              onClick={() => visionBridge.setMappingMode("SELFIE")}
-            >
-              Face (Cas 2)
-            </Button>
-            <Button
-              size="sm"
-              variant={snap.mappingMode === "PROJECTOR" ? "primary" : "secondary"}
-              className="flex-1 text-[11px]"
-              onClick={() => visionBridge.setMappingMode("PROJECTOR")}
-            >
-              Projecteur (Cas 1)
-            </Button>
+          <div className="flex items-center justify-between text-xs">
+            <span>Calibration</span>
+            <StatusBadge tone={snap.calibrationMode === "browser_auto" ? "neutral" : "ok"}>
+              {snap.calibrationMode === "browser_auto"
+                ? "Auto (Navigateur)"
+                : snap.calibrationMode === "checkerboard_auto"
+                  ? "Damier projeté"
+                  : snap.calibrationMode === "checkerboard_corners"
+                    ? "Damier 4 coins"
+                    : "Manuelle 4 clics"}
+            </StatusBadge>
           </div>
           <Button
             size="sm"
@@ -1100,7 +1091,7 @@ export const CameraStatusFloatingPanel: React.FC<{
             className="w-full text-xs"
             onClick={() => setCalibOpen(true)}
           >
-            Calibrer 4 coins (DLT)
+            Calibration (Damier / Auto)
           </Button>
         </div>
       </div>
@@ -1354,11 +1345,10 @@ export const AiFloatingPanel: React.FC<{
               type="button"
               data-hand-target=""
               onClick={voice.toggleMuteOutput}
-              className={`inline-flex items-center justify-center px-2 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer ${
-                voice.settings.voiceOutputEnabled
+              className={`inline-flex items-center justify-center px-2 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer ${voice.settings.voiceOutputEnabled
                   ? "hover:bg-[var(--sc-surface)] text-[var(--sc-text-secondary)]"
                   : "bg-rose-500/12 text-rose-500"
-              }`}
+                }`}
               title={voice.settings.voiceOutputEnabled ? "Couper la voix" : "Activer la voix"}
               aria-label={voice.settings.voiceOutputEnabled ? "Couper la voix" : "Activer la voix"}
             >
@@ -1417,9 +1407,8 @@ export const AiFloatingPanel: React.FC<{
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className={`overflow-y-auto space-y-3.5 pr-1 ${
-            expanded ? "flex-1 min-h-0" : "min-h-[180px] max-h-[340px]"
-          }`}
+          className={`overflow-y-auto space-y-3.5 pr-1 ${expanded ? "flex-1 min-h-0" : "min-h-[180px] max-h-[340px]"
+            }`}
         >
           {messages.length === 0 && !loading && (
             <div className="py-6 text-center text-xs text-[var(--sc-text-meta)]">
@@ -1534,9 +1523,8 @@ export const AiFloatingPanel: React.FC<{
                           key={c.hex}
                           type="button"
                           onClick={() => setNoteColor(c.hex)}
-                          className={`w-4 h-4 rounded-full border cursor-pointer ${
-                            noteColor === c.hex ? "border-[var(--sc-text)] scale-110" : "border-black/20"
-                          }`}
+                          className={`w-4 h-4 rounded-full border cursor-pointer ${noteColor === c.hex ? "border-[var(--sc-text)] scale-110" : "border-black/20"
+                            }`}
                           style={{ backgroundColor: c.hex }}
                           title={`Couleur note : ${c.label}`}
                           aria-label={`Couleur ${c.label}`}

@@ -17,7 +17,10 @@ export function cameraToViewport(
   viewW,
   viewH,
   mirror = true,
-  edgeMarginPct = 0.08
+  edgeMarginPct = 0.14,
+  bottomMarginPct = 0.24,
+  rightMarginPct = 0.18,
+  topMarginPct = 0.08
 ) {
   let nx = camX / Math.max(1, camW);
   let ny = camY / Math.max(1, camH);
@@ -26,11 +29,17 @@ export function cameraToViewport(
     nx = 1.0 - nx;
   }
 
-  // Remap [edgeMarginPct, 1 - edgeMarginPct] -> [0, 1]
-  const m = Math.max(0.0, Math.min(0.4, edgeMarginPct));
-  const span = 1.0 - 2.0 * m;
-  const rx = (nx - m) / span;
-  const ry = (ny - m) / span;
+  // Remap [mLeft, 1 - mRight] horizontally and [mTop, 1 - mBottom] vertically -> [0, 1]
+  // Larger right & bottom margins let the user reach extreme right and bottom of the UI
+  // before the hand exits the webcam frame.
+  const mLeft = Math.max(0.0, Math.min(0.4, edgeMarginPct));
+  const mRight = Math.max(mLeft, Math.min(0.45, rightMarginPct ?? 0.18));
+  const mTop = Math.max(0.0, Math.min(0.4, topMarginPct ?? 0.08));
+  const mBottom = Math.max(mTop, Math.min(0.45, bottomMarginPct ?? 0.24));
+  const spanX = Math.max(0.1, 1.0 - mLeft - mRight);
+  const spanY = Math.max(0.1, 1.0 - mTop - mBottom);
+  const rx = (nx - mLeft) / spanX;
+  const ry = (ny - mTop) / spanY;
 
   const clientX = Math.max(0, Math.min(viewW, rx * viewW));
   const clientY = Math.max(0, Math.min(viewH, ry * viewH));

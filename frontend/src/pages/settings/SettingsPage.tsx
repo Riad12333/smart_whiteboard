@@ -36,7 +36,7 @@ export const SettingsPage: React.FC = () => {
               value={profName}
               onChange={(e) => {
                 setProfName(e.target.value);
-                try { localStorage.setItem("sc_prof_name", e.target.value); } catch {}
+                try { localStorage.setItem("sc_prof_name", e.target.value); } catch { }
               }}
             />
             <Select
@@ -106,35 +106,31 @@ export const SettingsPage: React.FC = () => {
 
             <div className="p-3 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-2">
               <div className="font-semibold">
-                Mode caméra / projection :{" "}
+                Calibration active :{" "}
                 <span className="text-[var(--sc-accent)]">
-                  {vision.mappingMode === "PROJECTOR"
-                    ? "Cas 1 : Projecteur + Caméra fixe (DLT)"
-                    : "Cas 2 : Webcam face à soi (Miroir)"}
+                  {vision.calibrationMode === "browser_auto"
+                    ? "Automatique (Navigateur — défaut)"
+                    : vision.calibrationMode === "checkerboard_auto"
+                      ? "Damier projeté (DLT)"
+                      : vision.calibrationMode === "checkerboard_corners"
+                        ? "Damier imprimé 4 coins (DLT)"
+                        : "Manuelle 4 clics (DLT)"}
                 </span>
               </div>
-              <div className="text-xs text-[var(--sc-text-secondary)]">
-                Calibration DLT : {vision.calibrated ? "Active" : "Non calibrée"} | Erreur validation :{" "}
-                {vision.calibrationErrorPx} px
-              </div>
+              {vision.mappingMode === "PROJECTOR" && (
+                <div className="text-xs text-[var(--sc-text-secondary)]">
+                  Erreur de reprojection DLT : {vision.calibrationErrorPx} px
+                </div>
+              )}
               <div className="flex flex-wrap gap-2 pt-1 sc-action-group">
-                <Button
-                  variant={vision.mappingMode === "SELFIE" ? "primary" : "secondary"}
-                  onClick={() => visionBridge.setMappingMode("SELFIE")}
-                >
-                  Cas 2 : Webcam face à soi
+                <Button variant="primary" onClick={() => setCalibOpen(true)}>
+                  Calibrer la caméra
                 </Button>
                 <Button
-                  variant={vision.mappingMode === "PROJECTOR" ? "primary" : "secondary"}
-                  onClick={() => visionBridge.setMappingMode("PROJECTOR")}
+                  variant="secondary"
+                  onClick={() => visionBridge.setBrowserAutoCalibration()}
                 >
-                  Cas 1 : Projecteur (DLT)
-                </Button>
-                <Button variant="secondary" onClick={() => setCalibOpen(true)}>
-                  Calibrer 4 coins
-                </Button>
-                <Button variant="secondary" onClick={() => visionBridge.resetBoardCalibration()}>
-                  Réinitialiser
+                  Auto (Navigateur)
                 </Button>
               </div>
             </div>

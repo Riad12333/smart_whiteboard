@@ -14,10 +14,16 @@ import { cameraToViewport, resolveHandPointer } from "@vision/interaction.js";
 
 export type VisionMode = "HAND_ML" | "REMOTE" | "MOUSE";
 export type MappingMode = "SELFIE" | "PROJECTOR";
+export type CalibrationMode =
+  | "browser_auto"
+  | "checkerboard_auto"
+  | "checkerboard_corners"
+  | "manual_4pt";
 
 export interface VisionSnapshot {
   mode: VisionMode;
   mappingMode: MappingMode;
+  calibrationMode: CalibrationMode;
   hasCamera: boolean;
   cameraStatus: string;
   mlReady: boolean;
@@ -99,6 +105,7 @@ class VisionBridge {
   private snapshot: VisionSnapshot = {
     mode: "MOUSE",
     mappingMode: "SELFIE",
+    calibrationMode: "browser_auto",
     hasCamera: false,
     cameraStatus: "Non initialisé (Mode Souris)",
     mlReady: false,
@@ -236,6 +243,49 @@ class VisionBridge {
     return { ok: true, meanErrorPx: this.snapshot.calibrationErrorPx };
   }
 
+  applyHomographyCalibration(
+    H: number[][],
+    uiSize: [number, number],
+    meanErrorPx: number,
+    mode: CalibrationMode = "checkerboard_auto",
+    srcCorners?: number[][]
+  ) {
+    if (!this.calibrator || !this.mapper) return;
+    this.calibrator.H = H;
+    this.calibrator.boardWidth = uiSize[0] || 1280;
+    this.calibrator.boardHeight = uiSize[1] || 720;
+    this.calibrator.isCalibrated = true;
+    this.calibrator.lastMetrics = {
+      ...this.calibrator.lastMetrics,
+      meanValidationErrorPx: meanErrorPx,
+      timestamp: Date.now(),
+    };
+    if (srcCorners && srcCorners.length === 4) {
+      this.calibrator.srcCorners = srcCorners.map((pt) => [...pt]);
+    }
+    this.calibrator.saveToLocalStorage?.();
+    this.snapshot.calibrated = true;
+    this.snapshot.calibrationErrorPx = meanErrorPx;
+    this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
+    this.snapshot.mappingMode = "PROJECTOR";
+    this.snapshot.calibrationMode = mode;
+    this.mlDetector?.setBoardPolygon(srcCorners && srcCorners.length === 4 ? srcCorners : null);
+    this.hasSmooth = false;
+    this.emit();
+  }
+
+  setBrowserAutoCalibration() {
+    this.snapshot.mappingMode = "SELFIE";
+    this.snapshot.calibrationMode = "browser_auto";
+    this.mlDetector?.setBoardPolygon(null);
+    this.hasSmooth = false;
+    this.emit();
+  }
+
+  applyServerHomography(H: number[][], uiSize: [number, number], meanErrorPx: number, srcCorners?: number[][]) {
+    this.applyHomographyCalibration(H, uiSize, meanErrorPx, "manual_4pt", srcCorners);
+  }
+
   resetBoardCalibration() {
     if (!this.calibrator) return;
     this.calibrator.reset();
@@ -243,6 +293,7 @@ class VisionBridge {
     this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
     this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
     this.snapshot.mappingMode = "SELFIE";
+    this.snapshot.calibrationMode = "browser_auto";
     this.mlDetector?.setBoardPolygon(null);
     this.hasSmooth = false;
     this.emit();
@@ -312,7 +363,10 @@ class VisionBridge {
             window.innerWidth,
             window.innerHeight,
             cfg.camera?.mirror ?? true,
-            cfg.camera?.edge_margin_pct ?? 0.08
+            cfg.camera?.edge_margin_pct ?? 0.14,
+            cfg.camera?.bottom_margin_pct ?? 0.24,
+            cfg.camera?.right_margin_pct ?? 0.18,
+            cfg.camera?.top_margin_pct ?? 0.08
           );
         }
 
@@ -385,7 +439,7 @@ class VisionBridge {
           inferenceMs: raw.inference_time_ms,
           landmarks: raw.landmarks,
         };
-      } else if (this.hasSmooth && now - this.lastDetectedAt < 180) {
+      } else if (this.hasSmooth && now - this.lastDetectedAt < 250) {
         // Hold last smoothed pointer briefly across 1-2 dropped MediaPipe frames to avoid flicker
         this.snapshot.pointer.pinching = false;
       } else {

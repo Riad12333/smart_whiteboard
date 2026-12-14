@@ -21,6 +21,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import {
+  computeCalibrationMetrics,
+  deleteSavedCalibration,
+  estimateHomographyNormalizedDLT,
+  loadSavedCalibration,
+  saveCalibration,
+} from "./calibration.js";
+import {
   canChangePulse,
   computePulseStats,
   computeQuizResults,
@@ -76,6 +83,54 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === "/") {
     res.writeHead(302, { Location: "/app/" }).end();
+    return;
+  }
+  if (urlPath === "/api/calibration" && req.method === "GET") {
+    const saved = loadSavedCalibration();
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(saved || { calibrated: false }));
+    return;
+  }
+  if (urlPath === "/api/calibration" && req.method === "DELETE") {
+    deleteSavedCalibration();
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true, calibrated: false }));
+    return;
+  }
+  if (urlPath === "/api/calibration/solve" && req.method === "POST") {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total <= 256 * 1024) chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const srcPoints = body.srcPoints;
+        const dstPoints = body.dstPoints;
+        const uiSize = Array.isArray(body.uiSize) ? body.uiSize : [1280, 720];
+        const mode = typeof body.mode === "string" ? body.mode : "projected_dlt";
+        const H = estimateHomographyNormalizedDLT(srcPoints, dstPoints);
+        const metrics = computeCalibrationMetrics(H, srcPoints, dstPoints, body.cornerGroups || null);
+        const record = {
+          calibrated: true,
+          mode,
+          H,
+          uiSize,
+          srcPoints,
+          dstPoints,
+          ...metrics,
+          updatedAt: new Date().toISOString(),
+        };
+        saveCalibration(record);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, ...record }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || "Invalid calibration payload" }));
+      }
+    });
     return;
   }
   if (urlPath.startsWith("/api/pollinations")) {

@@ -127,9 +127,9 @@ export class WebHandMLDetector {
           },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.6
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45
         });
       } catch (gpuErr) {
         console.warn("[WebHandMLDetector] GPU delegate unavailable, falling back to CPU:", gpuErr.message);
@@ -140,9 +140,9 @@ export class WebHandMLDetector {
           },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.6
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45
         });
       }
 

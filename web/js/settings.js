@@ -13,7 +13,10 @@ export const DEFAULT_SETTINGS = {
     fps_target: 60,
     fps_calc_window: 15,
     mirror: true,
-    edge_margin_pct: 0.08,
+    edge_margin_pct: 0.14,
+    right_margin_pct: 0.18,
+    top_margin_pct: 0.08,
+    bottom_margin_pct: 0.24,
   },
   board: {
     board_width: 1280,

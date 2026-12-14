@@ -46,6 +46,7 @@ declare module "@vision/calibration.js" {
     constructor(boardWidth?: number, boardHeight?: number);
     calibrate(srcCorners: number[][], dstCorners?: number[][] | null): boolean;
     validate(pairs: Array<{ camera: number[]; board: number[] }>): { meanValidationErrorPx: number };
+    saveToLocalStorage?(): void;
     reset(): void;
   }
 }
@@ -94,7 +95,10 @@ declare module "@vision/interaction.js" {
     viewW: number,
     viewH: number,
     mirror?: boolean,
-    edgeMarginPct?: number
+    edgeMarginPct?: number,
+    bottomMarginPct?: number,
+    rightMarginPct?: number,
+    topMarginPct?: number
   ): [number, number];
 
   export function viewportToCanvas(

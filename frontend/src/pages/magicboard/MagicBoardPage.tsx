@@ -89,7 +89,7 @@ import {
   Tabs,
   Toast,
 } from "@/components/ui/DesignSystem";
-import { PdfViewerPanel } from "@/components/documents/PdfViewerPanel";
+import { LiveDocPreview, PdfViewerPanel } from "@/components/documents/PdfViewerPanel";
 import { SpotlightOverlay } from "@/components/whiteboard/SpotlightOverlay";
 import {
   CanvasObject,
@@ -132,6 +132,8 @@ import { VoiceStatusIndicator } from "@/components/ai/VoiceStatusIndicator";
 import { estimateNoteHeight, formatMarkdownForBoardNote } from "@/utils/aiStructured";
 import { TeacherLivePanel, useTeacherLive } from "@/components/live/TeacherLivePanel";
 import { LiveInbox } from "@/components/live/LiveInbox";
+import { PulseFloatingBadge } from "@/components/live/PulseFloatingBadge";
+import { QuickQuizModal } from "@/components/live/QuickQuizModal";
 import { liveTeacher } from "@/services/liveClass";
 
 function rgbToHex([r, g, b]: [number, number, number]): string {
@@ -447,6 +449,10 @@ export const MagicBoardPage: React.FC = () => {
     "#10b981",
   ]);
   const [presIdle, setPresIdle] = useState(false);
+  const [openQuickQuiz, setOpenQuickQuiz] = useState(false);
+  const [pulseBadgeVisible, setPulseBadgeVisible] = useState(true);
+  const [resetPulseOnPage, setResetPulseOnPage] = useState(false);
+  const [liveDocPreview, setLiveDocPreview] = useState<LiveDocPreview | null>(null);
   const [wakeGreetingTick, setWakeGreetingTick] = useState(0);
   const [openSettingsTick, setOpenSettingsTick] = useState(0);
   const [wakeCommand, setWakeCommand] = useState<{
@@ -492,11 +498,7 @@ export const MagicBoardPage: React.FC = () => {
 
   const currentPage = pages[pageIdx] ?? pages[0];
 
-  // Live class: join as teacher as soon as the board opens, so students see the
-  // board and the teacher sees their questions without clicking "Démarrer".
-  useEffect(() => {
-    liveTeacher.start();
-  }, []);
+  // Live class starts only when the teacher clicks "Démarrer la classe en direct".
 
   // Live class: stream the current page and the teacher's viewport to students.
   useEffect(() => {
@@ -505,8 +507,16 @@ export const MagicBoardPage: React.FC = () => {
       pageIdx,
       pageCount: pages.length,
       view: { width: stageSize.width, height: stageSize.height, scale: stageScale, x: stagePos.x, y: stagePos.y },
+      docPreview: splitView ? liveDocPreview : null,
     });
-  }, [currentPage, pageIdx, pages.length, stageSize, stageScale, stagePos, live.status]);
+  }, [currentPage, pageIdx, pages.length, stageSize, stageScale, stagePos, live.status, splitView, liveDocPreview]);
+
+  // Reset student comprehension pulse when switching pages (if enabled)
+  useEffect(() => {
+    if (resetPulseOnPage && live.status === "open") {
+      liveTeacher.resetPulse();
+    }
+  }, [pageIdx, resetPulseOnPage, live.status]);
 
   // Live class: strokes drawn by a student who was granted permission.
   const pageIdxRef = useRef(pageIdx);
@@ -1841,6 +1851,7 @@ export const MagicBoardPage: React.FC = () => {
               <VoiceStatusIndicator
                 wakeState={globalVoice.wakeState}
                 wakeDetail={globalVoice.wakeDetail}
+                wakePhrase={globalVoice.settings.wakePhrase}
                 voiceOutputEnabled={globalVoice.settings.voiceOutputEnabled}
                 onTogglePause={() => void globalVoice.togglePauseWake()}
                 onToggleMute={globalVoice.toggleMuteOutput}
@@ -2308,6 +2319,7 @@ export const MagicBoardPage: React.FC = () => {
                   doc={activeDoc}
                   onExtractImageToCanvas={insertImageToCanvas}
                   onPageTextExtracted={setPdfPageText}
+                  onPagePreviewChange={setLiveDocPreview}
                   focusMode={pdfFocusMode}
                   onFocusModeChange={setPdfFocusMode}
                 />
@@ -3382,6 +3394,11 @@ export const MagicBoardPage: React.FC = () => {
                 <TeacherLivePanel
                   onClose={() => setOpenLive(false)}
                   onToast={showToast}
+                  onOpenQuiz={() => setOpenQuickQuiz(true)}
+                  pulseBadgeVisible={pulseBadgeVisible}
+                  onTogglePulseBadge={() => setPulseBadgeVisible((v) => !v)}
+                  resetPulseOnPage={resetPulseOnPage}
+                  onToggleResetPulseOnPage={setResetPulseOnPage}
                   onPinQuestion={(text, name) => {
                     commitObjects([
                       ...currentPage.objects,
@@ -3654,7 +3671,51 @@ export const MagicBoardPage: React.FC = () => {
         }}
       />
 
-      <LiveInbox />
+      <PulseFloatingBadge visible={pulseBadgeVisible} onHide={() => setPulseBadgeVisible(false)} />
+      <QuickQuizModal
+        open={openQuickQuiz}
+        pageText={[
+          currentPage.title,
+          ...currentPage.objects.map((o) => ("text" in o && typeof o.text === "string" ? o.text : "")),
+        ]
+          .filter(Boolean)
+          .join("\n")}
+        onClose={() => setOpenQuickQuiz(false)}
+        onInsertToBoard={(text) => {
+          commitObjects([
+            ...currentPage.objects,
+            {
+              id: `quiz-res-${Date.now()}`,
+              kind: "sticky",
+              x: 160,
+              y: 140,
+              width: 380,
+              height: estimateNoteHeight(text, 220),
+              text,
+              bgColor: "#FEF3C7",
+            },
+          ]);
+          showToast("Résultat du quiz ajouté au tableau");
+        }}
+      />
+      <LiveInbox
+        onInsertToBoard={(text) => {
+          commitObjects([
+            ...currentPage.objects,
+            {
+              id: `theme-exp-${Date.now()}`,
+              kind: "sticky",
+              x: 160,
+              y: 140,
+              width: 360,
+              height: estimateNoteHeight(text, 180),
+              text,
+              bgColor: "#DCFCE7",
+            },
+          ]);
+          showToast("Explication ajoutée au tableau");
+        }}
+      />
       <Toast message={toast} />
     </div>
   );

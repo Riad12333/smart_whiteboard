@@ -2,10 +2,12 @@ import React, { useEffect, useState } from "react";
 import { Button, Card, Input, Select, StatusBadge, Switch } from "@/components/ui/DesignSystem";
 import { useAppConfig } from "@/contexts/AppProviders";
 import { visionBridge, VisionSnapshot } from "@/services/visionBridge";
+import { CalibrationModal } from "@/components/shared/CalibrationModal";
 
 export const SettingsPage: React.FC = () => {
   const { theme, setTheme, density, setDensity, accent, setAccent } = useAppConfig();
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
+  const [calibOpen, setCalibOpen] = useState(false);
   const [profName, setProfName] = useState(() => localStorage.getItem("sc_prof_name") || "Dr. ABADA Lyes");
   const [notifEnabled, setNotifEnabled] = useState(true);
 
@@ -101,9 +103,46 @@ export const SettingsPage: React.FC = () => {
                 Mode Souris
               </Button>
             </div>
+
+            <div className="p-3 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-2">
+              <div className="font-semibold">
+                Mode caméra / projection :{" "}
+                <span className="text-[var(--sc-accent)]">
+                  {vision.mappingMode === "PROJECTOR"
+                    ? "Cas 1 : Projecteur + Caméra fixe (DLT)"
+                    : "Cas 2 : Webcam face à soi (Miroir)"}
+                </span>
+              </div>
+              <div className="text-xs text-[var(--sc-text-secondary)]">
+                Calibration DLT : {vision.calibrated ? "Active" : "Non calibrée"} | Erreur validation :{" "}
+                {vision.calibrationErrorPx} px
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1 sc-action-group">
+                <Button
+                  variant={vision.mappingMode === "SELFIE" ? "primary" : "secondary"}
+                  onClick={() => visionBridge.setMappingMode("SELFIE")}
+                >
+                  Cas 2 : Webcam face à soi
+                </Button>
+                <Button
+                  variant={vision.mappingMode === "PROJECTOR" ? "primary" : "secondary"}
+                  onClick={() => visionBridge.setMappingMode("PROJECTOR")}
+                >
+                  Cas 1 : Projecteur (DLT)
+                </Button>
+                <Button variant="secondary" onClick={() => setCalibOpen(true)}>
+                  Calibrer 4 coins
+                </Button>
+                <Button variant="secondary" onClick={() => visionBridge.resetBoardCalibration()}>
+                  Réinitialiser
+                </Button>
+              </div>
+            </div>
           </div>
         </Card>
       </div>
+
+      <CalibrationModal open={calibOpen} onClose={() => setCalibOpen(false)} />
     </div>
   );
 };

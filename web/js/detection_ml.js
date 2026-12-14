@@ -24,7 +24,7 @@ class LowPassFilter {
     this.yPrev = null;
   }
 }
-// filtre 1-Euro
+
 export class OneEuroFilter {
   constructor(minCutoff = 1.0, beta = 0.007, dCutoff = 1.0) {
     this.minCutoff = minCutoff;
@@ -295,9 +295,9 @@ export class WebHandMLDetector {
     const pinchDist = Math.hypot(lms[4][0] - lms[8][0], lms[4][1] - lms[8][1]);
     const pinchRatio = pinchDist / palmSize;
     if (this.wasPinching) {
-      this.wasPinching = pinchRatio < 0.58;  // Seuil de relâchement
+      this.wasPinching = pinchRatio < 0.58;
     } else {
-      this.wasPinching = pinchRatio < 0.46;  // Seuil d'activation
+      this.wasPinching = pinchRatio < 0.46;
     }
 
     return {
@@ -317,7 +317,7 @@ export class WebHandMLDetector {
       inference_time_ms: Math.round((performance.now() - t0) * 10) / 10
     };
   }
-  //Perte et réacquisition
+
   _makeLostResult(latencyMs) {
     this.lostFramesCount++;
     if (this.lostFramesCount > this.maxLostFrames) {

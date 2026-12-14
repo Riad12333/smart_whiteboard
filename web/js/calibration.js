@@ -15,13 +15,13 @@ export class BoardCalibrator {
     const settings = getSettings();
     this.boardWidth = boardWidth || settings.board.board_width;
     this.boardHeight = boardHeight || settings.board.board_height;
-    //Les 4 paires de coins
+
     this.srcCorners = settings.calibration.default_camera_corners.map(pt => [...pt]);
     this.dstCorners = [
-      [0.0, 0.0],  // Coin supérieur gauche du tableau
-      [Number(this.boardWidth), 0.0],  // Coin supérieur droit du tableau
-      [Number(this.boardWidth), Number(this.boardHeight)],  // Coin inférieur droit du tableau
-      [0.0, Number(this.boardHeight)]   // Coin inférieur gauche du tableau
+      [0.0, 0.0],
+      [Number(this.boardWidth), 0.0],
+      [Number(this.boardWidth), Number(this.boardHeight)],
+      [0.0, Number(this.boardHeight)]
     ];
 
     this.H = null;

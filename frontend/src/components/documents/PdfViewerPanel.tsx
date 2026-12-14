@@ -12,10 +12,19 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url
 ).toString();
 
+export interface LiveDocPreview {
+  id: string;
+  title: string;
+  pageNum: number;
+  numPages: number;
+  src: string;
+}
+
 interface PdfViewerPanelProps {
   doc: LibraryDocument | null;
   onExtractImageToCanvas: (dataUrl: string) => void;
   onPageTextExtracted?: (text: string) => void;
+  onPagePreviewChange?: (preview: LiveDocPreview | null) => void;
   focusMode?: boolean;
   onFocusModeChange?: (enabled: boolean) => void;
 }
@@ -33,6 +42,7 @@ interface PdfPageItemProps {
   isCurrent: boolean;
   onRegisterRef: (pageNum: number, el: HTMLDivElement | null, canvas: HTMLCanvasElement | null) => void;
   onScaleComputed: (pageNum: number, s: number) => void;
+  onPageRendered?: (pageNum: number, canvas: HTMLCanvasElement) => void;
 }
 
 const PdfPageItem: React.FC<PdfPageItemProps> = React.memo(
@@ -47,6 +57,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = React.memo(
     isCurrent,
     onRegisterRef,
     onScaleComputed,
+    onPageRendered,
   }) => {
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -133,6 +144,7 @@ const PdfPageItem: React.FC<PdfPageItemProps> = React.memo(
           if (!cancelled) {
             renderedKeyRef.current = renderKey;
             setRenderedSize({ w: cssW, h: cssH });
+            onPageRendered?.(pageNumber, canvas);
           }
         } catch {
           // cancelled
@@ -180,6 +192,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({
   doc,
   onExtractImageToCanvas,
   onPageTextExtracted,
+  onPagePreviewChange,
   focusMode = false,
   onFocusModeChange,
 }) => {
@@ -366,6 +379,61 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({
       cancelled = true;
     };
   }, [pdfDoc, pageNum, onPageTextExtracted]);
+
+  // Envoyer un aperçu léger de la page PDF courante pour la classe en direct
+  const emitPreviewFromCanvas = useCallback(
+    (pNum: number, canvas: HTMLCanvasElement | null | undefined) => {
+      if (!onPagePreviewChange || !doc || !pdfDoc || !canvas || canvas.width === 0 || canvas.height === 0) {
+        return;
+      }
+      try {
+        const maxW = 900;
+        const ratio = Math.min(1, maxW / canvas.width);
+        const w = Math.max(1, Math.round(canvas.width * ratio));
+        const h = Math.max(1, Math.round(canvas.height * ratio));
+        const off = document.createElement("canvas");
+        off.width = w;
+        off.height = h;
+        const ctx = off.getContext("2d");
+        if (!ctx) return;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(canvas, 0, 0, w, h);
+        const src = off.toDataURL("image/jpeg", 0.78);
+        onPagePreviewChange({
+          id: `pdf-${doc.id}-p${pNum}-r${rotation}`,
+          title: doc.name,
+          pageNum: pNum,
+          numPages: pdfDoc.numPages,
+          src,
+        });
+      } catch {
+        // ignore canvas export errors
+      }
+    },
+    [onPagePreviewChange, doc, pdfDoc, rotation]
+  );
+
+  useEffect(() => {
+    if (!onPagePreviewChange) return;
+    if (!pdfDoc || !doc) {
+      onPagePreviewChange(null);
+      return;
+    }
+    const existingCanvas = pageElsRef.current.get(pageNum)?.canvas;
+    if (existingCanvas && existingCanvas.width > 0) {
+      emitPreviewFromCanvas(pageNum, existingCanvas);
+    }
+  }, [pdfDoc, doc, pageNum, onPagePreviewChange, emitPreviewFromCanvas]);
+
+  const handlePageRendered = useCallback(
+    (pNum: number, canvas: HTMLCanvasElement) => {
+      if (pNum === pageNum) {
+        emitPreviewFromCanvas(pNum, canvas);
+      }
+    },
+    [pageNum, emitPreviewFromCanvas]
+  );
 
   const registerPageRef = useCallback(
     (pNum: number, wrap: HTMLDivElement | null, canvas: HTMLCanvasElement | null) => {
@@ -650,6 +718,7 @@ export const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({
               isCurrent={pNum === pageNum}
               onRegisterRef={registerPageRef}
               onScaleComputed={handleScaleComputed}
+              onPageRendered={handlePageRendered}
             />
           ))}
       </div>

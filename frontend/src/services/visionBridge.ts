@@ -13,15 +13,18 @@ import { loadSettings, getSettings } from "@vision/settings.js";
 import { cameraToViewport, resolveHandPointer } from "@vision/interaction.js";
 
 export type VisionMode = "HAND_ML" | "REMOTE" | "MOUSE";
+export type MappingMode = "SELFIE" | "PROJECTOR";
 
 export interface VisionSnapshot {
   mode: VisionMode;
+  mappingMode: MappingMode;
   hasCamera: boolean;
   cameraStatus: string;
   mlReady: boolean;
   mlError: string | null;
   calibrated: boolean;
   calibrationErrorPx: number;
+  boardCorners: number[][];
   fps: number;
   lastRemoteEvent: "LEFT_CLICK" | "RIGHT_CLICK" | null;
   lastRemoteKey: string | null;
@@ -95,12 +98,14 @@ class VisionBridge {
 
   private snapshot: VisionSnapshot = {
     mode: "MOUSE",
+    mappingMode: "SELFIE",
     hasCamera: false,
     cameraStatus: "Non initialisé (Mode Souris)",
     mlReady: false,
     mlError: null,
     calibrated: false,
     calibrationErrorPx: 0,
+    boardCorners: [],
     fps: 0,
     lastRemoteEvent: null,
     lastRemoteKey: null,
@@ -135,6 +140,7 @@ class VisionBridge {
 
     this.snapshot.calibrated = this.calibrator.isCalibrated;
     this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
+    this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
 
     // Listen to hardware presentation remote / keyboard.
     window.addEventListener("keydown", this.handleKeyDown);
@@ -196,6 +202,52 @@ class VisionBridge {
     return { ok: true, message: `Mode ${mode} activé` };
   }
 
+  setMappingMode(mappingMode: MappingMode) {
+    this.snapshot.mappingMode = mappingMode;
+    this.mlDetector?.setBoardPolygon(
+      mappingMode === "PROJECTOR" && this.calibrator?.isCalibrated ? this.calibrator.srcCorners : null
+    );
+    this.hasSmooth = false;
+    this.emit();
+  }
+
+  calibrateBoard(srcCorners: number[][]): { ok: boolean; meanErrorPx: number } {
+    if (!this.calibrator || srcCorners.length !== 4) {
+      return { ok: false, meanErrorPx: Infinity };
+    }
+    const ok = this.calibrator.calibrate(srcCorners);
+    if (!ok) {
+      this.snapshot.calibrated = false;
+      this.emit();
+      return { ok: false, meanErrorPx: Infinity };
+    }
+    const validationPairs = srcCorners.map((camPt, idx) => ({
+      camera: camPt,
+      board: this.calibrator!.dstCorners[idx],
+    }));
+    const metrics = this.calibrator.validate(validationPairs);
+    this.snapshot.calibrated = true;
+    this.snapshot.calibrationErrorPx = metrics.meanValidationErrorPx ?? 0;
+    this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
+    this.snapshot.mappingMode = "PROJECTOR";
+    this.mlDetector?.setBoardPolygon(this.calibrator.srcCorners);
+    this.hasSmooth = false;
+    this.emit();
+    return { ok: true, meanErrorPx: this.snapshot.calibrationErrorPx };
+  }
+
+  resetBoardCalibration() {
+    if (!this.calibrator) return;
+    this.calibrator.reset();
+    this.snapshot.calibrated = this.calibrator.isCalibrated;
+    this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
+    this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
+    this.snapshot.mappingMode = "SELFIE";
+    this.mlDetector?.setBoardPolygon(null);
+    this.hasSmooth = false;
+    this.emit();
+  }
+
   private clearHover() {
     if (this.snapshot.pointer.hoveredTarget) {
       this.snapshot.pointer.hoveredTarget.classList.remove("hand-hover");
@@ -243,16 +295,26 @@ class VisionBridge {
       if (raw && raw.detected) {
         const vw = this.camera.video.videoWidth || 640;
         const vh = this.camera.video.videoHeight || 480;
-        const [rawCX, rawCY] = cameraToViewport(
-          raw.x,
-          raw.y,
-          vw,
-          vh,
-          window.innerWidth,
-          window.innerHeight,
-          cfg.camera?.mirror ?? true,
-          cfg.camera?.edge_margin_pct ?? 0.08
-        );
+        let rawCX: number;
+        let rawCY: number;
+        if (this.snapshot.mappingMode === "PROJECTOR" && this.mapper?.isCalibrated && this.calibrator) {
+          const [u, v] = this.mapper.mapPoint(raw.x, raw.y);
+          const bw = this.calibrator.boardWidth || cfg.board?.board_width || 1280;
+          const bh = this.calibrator.boardHeight || cfg.board?.board_height || 720;
+          rawCX = (u / bw) * window.innerWidth;
+          rawCY = (v / bh) * window.innerHeight;
+        } else {
+          [rawCX, rawCY] = cameraToViewport(
+            raw.x,
+            raw.y,
+            vw,
+            vh,
+            window.innerWidth,
+            window.innerHeight,
+            cfg.camera?.mirror ?? true,
+            cfg.camera?.edge_margin_pct ?? 0.08
+          );
+        }
 
         // Smooth camera jitter with a responsive EMA filter
         if (!this.hasSmooth) {

@@ -52,7 +52,6 @@ export const DEFAULT_SETTINGS = {
     hover_scale: 1.08,
     animation_duration_ms: 150
   },
-  //Les 4 paires de coins
   calibration: {
     default_camera_corners: [
       [60.0, 40.0],

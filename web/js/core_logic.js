@@ -11,7 +11,6 @@
  * @param {number[]} b - Vecteur de taille n
  * @returns {number[]} Vecteur solution x
  */
-//Le système 8×8 (DLT = Direct Linear Transform)
 export function solveLinearSystem(A, b) {
   const n = b.length;
   // Matrice augmentée [A | b]

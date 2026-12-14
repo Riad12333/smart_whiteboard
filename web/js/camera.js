@@ -8,7 +8,6 @@
 import { getSettings } from "./settings.js";
 
 export class WebCamera {
-  //Créer une balise <video> cachée
   constructor() {
     this.video = document.createElement("video");
     this.video.setAttribute("autoplay", "");
@@ -34,8 +33,8 @@ export class WebCamera {
   isSecureContext() {
     if (typeof window === "undefined") return false;
     const isLocal = window.location.hostname === "localhost" ||
-      window.location.hostname === "127.0.0.1" ||
-      window.location.hostname === "[::1]";
+                    window.location.hostname === "127.0.0.1" ||
+                    window.location.hostname === "[::1]";
     return window.isSecureContext || isLocal;
   }
 
@@ -65,7 +64,7 @@ export class WebCamera {
       console.warn(`[WebCamera] ${this.statusMessage}`);
       return { success: false, mode: "MOUSE", message: this.statusMessage };
     }
-    //Allumer la webcam (getUserMedia)
+
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: {

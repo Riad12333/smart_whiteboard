@@ -29,11 +29,20 @@ export interface BoardView {
   y: number;
 }
 
+export interface BoardDocPreview {
+  id: string;
+  title: string;
+  pageNum: number;
+  numPages: number;
+  src: string;
+}
+
 export interface BoardSnapshot {
   page: StudioPage;
   pageIdx: number;
   pageCount: number;
   view: BoardView;
+  docPreview?: BoardDocPreview | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -119,6 +128,48 @@ export class LiveConnection {
 
 /* ==================== Teacher side ==================== */
 
+export type PulseValue = "ok" | "half" | "lost";
+
+export interface PulseStats {
+  ok: number;
+  half: number;
+  lost: number;
+  total: number;
+}
+
+export interface LiveQuizQuestionItem {
+  question: string;
+  choices: string[];
+}
+
+export interface LiveQuizState {
+  id: string;
+  questions: LiveQuizQuestionItem[];
+  durationSec: 15 | 30 | 60 | 120;
+  startedAt: number;
+  endsAt: number;
+  revealed: boolean;
+  showLeaderboard: boolean;
+  correctIndices?: number[] | null;
+  explanations?: string[];
+}
+
+export interface LiveQuizLeaderboardEntry {
+  name: string;
+  correctCount: number;
+  totalTimeMs: number;
+}
+
+export interface LiveQuizResults {
+  id: string;
+  questionCounts: number[][];
+  totalAnswers: number;
+  revealed: boolean;
+  correctIndices?: number[] | null;
+  explanations?: string[];
+  leaderboard?: LiveQuizLeaderboardEntry[];
+}
+
 export interface TeacherLiveState {
   status: ConnectionStatus;
   error: string | null;
@@ -126,6 +177,9 @@ export interface TeacherLiveState {
   students: LiveStudent[];
   questions: LiveQuestion[];
   cameraOn: boolean;
+  pulseStats: PulseStats;
+  quiz: LiveQuizState | null;
+  quizResults: LiveQuizResults | null;
 }
 
 type StudentDrawHandler = (pageId: string | undefined, obj: CanvasObject, studentName: string) => void;
@@ -143,6 +197,9 @@ class LiveTeacher {
     students: [],
     questions: [],
     cameraOn: false,
+    pulseStats: { ok: 0, half: 0, lost: 0, total: 0 },
+    quiz: null,
+    quizResults: null,
   };
 
   // Board publishing (throttled, images sent once per id).
@@ -197,16 +254,45 @@ class LiveTeacher {
     this.stopCamera();
     this.conn?.stop();
     this.conn = null;
-    this.update({ status: "idle", students: [], lanAddresses: [] });
+    this.update({
+      status: "idle",
+      students: [],
+      lanAddresses: [],
+      pulseStats: { ok: 0, half: 0, lost: 0, total: 0 },
+      quiz: null,
+      quizResults: null,
+    });
   }
 
   private handle(msg: LiveMessage) {
     switch (msg.type) {
       case "welcome":
         this.sentImageSrc.clear();
-        this.update({ lanAddresses: msg.lanAddresses ?? [], questions: msg.questions ?? [], error: null });
+        this.update({
+          lanAddresses: msg.lanAddresses ?? [],
+          questions: msg.questions ?? [],
+          pulseStats: msg.pulseStats ?? { ok: 0, half: 0, lost: 0, total: 0 },
+          quiz: msg.quiz ?? null,
+          quizResults: msg.quizResults ?? null,
+          error: null,
+        });
         if (this.latestBoard) this.flushBoard();
         if (this.stream) this.conn?.send({ type: "camera", on: true });
+        break;
+      case "pulse_stats":
+        this.update({ pulseStats: msg.stats ?? { ok: 0, half: 0, lost: 0, total: 0 } });
+        break;
+      case "quiz_state":
+        this.update({ quiz: msg.quiz ?? null, quizResults: msg.results ?? null });
+        break;
+      case "quiz_results":
+        this.update({ quizResults: msg.results ?? null });
+        break;
+      case "quiz_reveal":
+        this.update({ quiz: msg.quiz ?? this.state.quiz, quizResults: msg.results ?? this.state.quizResults });
+        break;
+      case "quiz_clear":
+        this.update({ quiz: null, quizResults: null });
         break;
       case "roster": {
         const students: LiveStudent[] = msg.students ?? [];
@@ -255,12 +341,21 @@ class LiveTeacher {
       }
       return { ...o, src: "" };
     });
+    let docPreview = snap.docPreview ?? null;
+    if (docPreview && docPreview.src) {
+      if (this.sentImageSrc.get(docPreview.id) !== docPreview.src) {
+        assets[docPreview.id] = docPreview.src;
+        this.sentImageSrc.set(docPreview.id, docPreview.src);
+      }
+      docPreview = { ...docPreview, src: "" };
+    }
     const sent = this.conn.send({
       type: "board",
       page: { ...snap.page, objects },
       pageIdx: snap.pageIdx,
       pageCount: snap.pageCount,
       view: snap.view,
+      docPreview,
       assets: Object.keys(assets).length ? assets : undefined,
     });
     if (!sent) this.sentImageSrc.clear();
@@ -286,6 +381,22 @@ class LiveTeacher {
   }
   clearQuestions() {
     this.conn?.send({ type: "clear_questions" });
+  }
+  resetPulse() {
+    this.conn?.send({ type: "pulse_reset" });
+  }
+  startQuiz(payload: {
+    questions: Array<{ question: string; choices: string[]; explanation?: string }>;
+    durationSec: 15 | 30 | 60 | 120;
+    showLeaderboard?: boolean;
+  }) {
+    this.conn?.send({ type: "quiz_start", ...payload });
+  }
+  revealQuiz(id: string, correctIndices: number[], explanations?: string[]) {
+    this.conn?.send({ type: "quiz_reveal", id, correctIndices, explanations });
+  }
+  clearQuiz() {
+    this.conn?.send({ type: "quiz_clear" });
   }
 
   /* ----- Camera (WebRTC, teacher sends, students receive) ----- */

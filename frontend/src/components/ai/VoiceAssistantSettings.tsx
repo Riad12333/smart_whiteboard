@@ -1,5 +1,5 @@
-import React from "react";
-import { Globe, Mic, RefreshCw, Volume2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Globe, Mic, RefreshCw, Volume2 } from "lucide-react";
 import { VoiceSettings, WakeRecognitionLang, WakeWordState } from "@/services/voice/wakeWordTypes";
 
 const STATE_LABELS: Record<WakeWordState, string> = {
@@ -21,17 +21,61 @@ export const VoiceAssistantSettings: React.FC<{
   onRestart: () => void;
   onTogglePause: () => void;
 }> = ({ settings, wakeState, wakeDetail, lastHeard, onUpdate, onRestart, onTogglePause }) => {
+  const [phraseInput, setPhraseInput] = useState(settings.wakePhrase || "Hey Madjid");
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  useEffect(() => {
+    setPhraseInput(settings.wakePhrase || "Hey Madjid");
+  }, [settings.wakePhrase]);
+
+  const phrase = settings.wakePhrase || "Hey Madjid";
+  const stateLabel =
+    wakeState === "listening"
+      ? `À l'écoute de « ${phrase} »`
+      : wakeState === "wake_detected"
+      ? `« ${phrase} » détecté`
+      : STATE_LABELS[wakeState];
+
+  const handleSavePhrase = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = phraseInput.trim().slice(0, 40) || "Hey Madjid";
+    setPhraseInput(cleaned);
+    onUpdate({ wakePhrase: cleaned });
+    setSavedFeedback(true);
+    window.setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
   return (
     <div className="rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)] p-3 space-y-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--sc-text)] flex items-center gap-1.5">
           <Mic className="w-3.5 h-3.5 text-[var(--sc-accent)]" />
-          Assistant vocal « Hey Madjid »
+          Assistant vocal « {phrase} »
         </span>
         <span className="px-2 py-0.5 rounded-full text-[10px] font-mono border border-[var(--sc-border)] bg-[var(--sc-surface)] text-[var(--sc-text-secondary)]">
-          {STATE_LABELS[wakeState]}
+          {stateLabel}
         </span>
       </div>
+
+      {/* Configuration du mot-clé d'activation par le professeur */}
+      <form onSubmit={handleSavePhrase} className="flex flex-wrap items-center gap-1.5">
+        <input
+          type="text"
+          value={phraseInput}
+          maxLength={40}
+          onChange={(e) => setPhraseInput(e.target.value)}
+          placeholder="Ex: Hey Madjid, Assistant, Hey Prof…"
+          className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-[var(--sc-border)] bg-[var(--sc-surface)] text-xs text-[var(--sc-text)] outline-none focus:border-[var(--sc-accent)]"
+        />
+        <button
+          type="submit"
+          data-hand-target=""
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--sc-accent)] text-white text-[11px] font-semibold cursor-pointer hover:opacity-90"
+        >
+          {savedFeedback && <Check className="w-3 h-3" />}
+          {savedFeedback ? "Enregistré" : "Enregistrer"}
+        </button>
+      </form>
 
       {wakeDetail && (
         <p className="text-[11px] text-[var(--sc-text-meta)] leading-snug">{wakeDetail}</p>
@@ -114,7 +158,7 @@ export const VoiceAssistantSettings: React.FC<{
       </div>
 
       <p className="text-[10px] text-[var(--sc-text-meta)] leading-snug">
-        Utilise la Web Speech API du navigateur (Chrome / Edge, service en ligne possible — ce n'est pas un moteur wake-word hors ligne). Expressions détectées : « Hey Madjid », « Hey Magic », « Hi Madjid ».
+        Utilise la Web Speech API du navigateur (Chrome / Edge, service en ligne possible — ce n'est pas un moteur wake-word hors ligne). Mot-clé actif : « {phrase} ».
       </p>
     </div>
   );

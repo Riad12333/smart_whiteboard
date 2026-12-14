@@ -47,6 +47,7 @@ import {
   getTimeSlot,
 } from "@/utils/attendanceCrypto";
 import { visionBridge, VisionMode, VisionSnapshot } from "@/services/visionBridge";
+import { CalibrationModal } from "@/components/shared/CalibrationModal";
 import { useAiChat } from "@/hooks/useAiChat";
 import { useVoiceWakeWord } from "@/hooks/useVoiceWakeWord";
 import { AiAssistantContent, resolveCopyableText } from "@/components/ai/AiMarkdownRenderer";
@@ -999,6 +1000,7 @@ export const CameraStatusFloatingPanel: React.FC<{
   onClose: () => void;
 }> = ({ onModeChange, onClose }) => {
   const [snap, setSnap] = useState<VisionSnapshot>(visionBridge.getSnapshot());
+  const [calibOpen, setCalibOpen] = useState(false);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -1011,8 +1013,10 @@ export const CameraStatusFloatingPanel: React.FC<{
       if (!ctx) return;
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
+      if (s.mappingMode !== "PROJECTOR") {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       if (s.pointer.detected && s.pointer.landmarks) {
         const sx = canvas.width / (video.videoWidth || 640);
@@ -1070,7 +1074,37 @@ export const CameraStatusFloatingPanel: React.FC<{
             </Button>
           ))}
         </div>
+
+        <div className="pt-2 border-t border-[var(--sc-border)] space-y-1.5">
+          <div className="flex gap-1.5 sc-action-group">
+            <Button
+              size="sm"
+              variant={snap.mappingMode === "SELFIE" ? "primary" : "secondary"}
+              className="flex-1 text-[11px]"
+              onClick={() => visionBridge.setMappingMode("SELFIE")}
+            >
+              Face (Cas 2)
+            </Button>
+            <Button
+              size="sm"
+              variant={snap.mappingMode === "PROJECTOR" ? "primary" : "secondary"}
+              className="flex-1 text-[11px]"
+              onClick={() => visionBridge.setMappingMode("PROJECTOR")}
+            >
+              Projecteur (Cas 1)
+            </Button>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="w-full text-xs"
+            onClick={() => setCalibOpen(true)}
+          >
+            Calibrer 4 coins (DLT)
+          </Button>
+        </div>
       </div>
+      <CalibrationModal open={calibOpen} onClose={() => setCalibOpen(false)} />
     </FloatingWindow>
   );
 };

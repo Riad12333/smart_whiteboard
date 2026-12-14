@@ -1,7 +1,8 @@
 /**
- * Settings loader for Smart Interactive Whiteboard (Web Version).
- * Attempts to fetch 'config/settings.json', falling back to bundled defaults
- * if running offline or under file:// protocol.
+ * Rôle : Chargeur de configuration web (config/settings.json avec valeurs par défaut).
+ * Entrée : URL du fichier JSON de configuration.
+ * Sortie : Objet de paramètres fusionné (caméra, tableau, seuils ML, stabilisation, télécommande).
+ * Étapes : Requête fetch -> fusion avec DEFAULT_SETTINGS -> repli hors ligne si indisponible.
  */
 
 export const DEFAULT_SETTINGS = {
@@ -12,7 +13,10 @@ export const DEFAULT_SETTINGS = {
     fps_target: 60,
     fps_calc_window: 15,
     mirror: true,
-    edge_margin_pct: 0.08,
+    edge_margin_pct: 0.14,
+    right_margin_pct: 0.18,
+    top_margin_pct: 0.08,
+    bottom_margin_pct: 0.24,
   },
   board: {
     board_width: 1280,
@@ -92,7 +96,7 @@ export const DEFAULT_SETTINGS = {
 let activeSettings = { ...DEFAULT_SETTINGS };
 
 /**
- * Asynchronously fetch settings from JSON, merging with defaults.
+ * Charge la configuration JSON de façon asynchrone et la fusionne avec les défauts.
  */
 export async function loadSettings(jsonUrl = "config/settings.json") {
   try {

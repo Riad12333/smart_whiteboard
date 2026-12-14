@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defineConfig, Plugin } from "vite";
+import { createLogger, defineConfig, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -50,7 +50,23 @@ function serveFrozenVisionAssets(): Plugin {
   };
 }
 
+const logger = createLogger();
+const originalLoggerError = logger.error.bind(logger);
+logger.error = (msg, options) => {
+  // Ignore ECONNREFUSED on /live when the optional local classroom server (port 8080) is not running
+  if (typeof msg === "string" && msg.includes("ws proxy error")) {
+    const err = options?.error as (NodeJS.ErrnoException & { errors?: NodeJS.ErrnoException[] }) | undefined;
+    const isConnRefused =
+      err?.code === "ECONNREFUSED" ||
+      err?.errors?.some((e) => e.code === "ECONNREFUSED") ||
+      msg.includes("ECONNREFUSED");
+    if (isConnRefused) return;
+  }
+  originalLoggerError(msg, options);
+};
+
 export default defineConfig({
+  customLogger: logger,
   base: "./",
   plugins: [react(), tailwindcss(), serveFrozenVisionAssets()],
   resolve: {
@@ -66,7 +82,19 @@ export default defineConfig({
     },
     proxy: {
       // Live class: forward the WebSocket to the local classroom server (server/index.js).
-      "/live": { target: "ws://localhost:8080", ws: true },
+      "/live": {
+        target: "ws://localhost:8080",
+        ws: true,
+        configure: (proxy) => {
+          // Évite le spam [vite] ws proxy error quand server/index.js n'est pas démarré
+          proxy.on("error", (_err, _req, resOrSocket) => {
+            if (resOrSocket && "writeHead" in resOrSocket && !resOrSocket.headersSent) {
+              resOrSocket.writeHead(503);
+            }
+            resOrSocket?.end?.();
+          });
+        },
+      },
       "/api/pollinations": {
         target: "https://text.pollinations.ai",
         changeOrigin: true,

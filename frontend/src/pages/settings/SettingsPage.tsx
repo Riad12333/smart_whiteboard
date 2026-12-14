@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
 import { Button, Card, Input, Select, StatusBadge, Switch } from "@/components/ui/DesignSystem";
 import { useAppConfig } from "@/contexts/AppProviders";
 import { visionBridge, VisionSnapshot } from "@/services/visionBridge";
+import { CalibrationModal } from "@/components/shared/CalibrationModal";
 
 export const SettingsPage: React.FC = () => {
   const { theme, setTheme, density, setDensity, accent, setAccent } = useAppConfig();
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
+  const [calibOpen, setCalibOpen] = useState(false);
   const [profName, setProfName] = useState(() => localStorage.getItem("sc_prof_name") || "Dr. ABADA Lyes");
   const [notifEnabled, setNotifEnabled] = useState(true);
 
@@ -25,13 +26,6 @@ export const SettingsPage: React.FC = () => {
             Interface preferences and read-only Computer Vision settings.
           </p>
         </div>
-        <a
-          href="../index.html"
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[var(--sc-border)] bg-[var(--sc-surface)] font-medium hover:bg-[var(--sc-bg)]"
-        >
-          <ExternalLink className="w-4 h-4" />
-          <span>Legacy interface (fallback)</span>
-        </a>
       </div>
 
       <div className="grid md:grid-cols-2 gap-6">
@@ -42,7 +36,7 @@ export const SettingsPage: React.FC = () => {
               value={profName}
               onChange={(e) => {
                 setProfName(e.target.value);
-                try { localStorage.setItem("sc_prof_name", e.target.value); } catch {}
+                try { localStorage.setItem("sc_prof_name", e.target.value); } catch { }
               }}
             />
             <Select
@@ -109,9 +103,42 @@ export const SettingsPage: React.FC = () => {
                 Mode Souris
               </Button>
             </div>
+
+            <div className="p-3 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-2">
+              <div className="font-semibold">
+                Calibration active :{" "}
+                <span className="text-[var(--sc-accent)]">
+                  {vision.calibrationMode === "browser_auto"
+                    ? "Automatique (Navigateur — défaut)"
+                    : vision.calibrationMode === "checkerboard_auto"
+                      ? "Damier projeté (DLT)"
+                      : vision.calibrationMode === "checkerboard_corners"
+                        ? "Damier imprimé 4 coins (DLT)"
+                        : "Manuelle 4 clics (DLT)"}
+                </span>
+              </div>
+              {vision.mappingMode === "PROJECTOR" && (
+                <div className="text-xs text-[var(--sc-text-secondary)]">
+                  Erreur de reprojection DLT : {vision.calibrationErrorPx} px
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1 sc-action-group">
+                <Button variant="primary" onClick={() => setCalibOpen(true)}>
+                  Calibrer la caméra
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => visionBridge.setBrowserAutoCalibration()}
+                >
+                  Auto (Navigateur)
+                </Button>
+              </div>
+            </div>
           </div>
         </Card>
       </div>
+
+      <CalibrationModal open={calibOpen} onClose={() => setCalibOpen(false)} />
     </div>
   );
 };

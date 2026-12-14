@@ -1,9 +1,8 @@
 /**
- * Board Geometric Calibration Module for Smart Interactive Whiteboard (Web Version).
- * 1-to-1 JavaScript port of modules/calibration.py:
- *   - Direct Linear Transform (DLT) 8x8 homography solver
- *   - Error estimation and validation with ground-truth points
- *   - Safe persistent storage using localStorage with try/catch
+ * Rôle : Calibration géométrique caméra-tableau (DLT 8x8), validation et persistance localStorage.
+ * Entrée : 4 coins cliqués dans l'image caméra (HG, HD, BD, BG) et dimensions du tableau.
+ * Sortie : Matrice d'homographie 3x3 H et erreurs de reprojection (px).
+ * Étapes : Saisie des 4 coins -> solveur DLT -> validation sur points témoins -> localStorage.
  */
 
 import { compute_homography_dlt, transform_point_homography } from "./core_logic.js";
@@ -33,7 +32,7 @@ export class BoardCalibrator {
       timestamp: null
     };
 
-    // Attempt to load previous calibration from localStorage
+    // Tente de restaurer la calibration précédente depuis localStorage
     this.loadFromLocalStorage();
 
     if (!this.H) {
@@ -42,7 +41,7 @@ export class BoardCalibrator {
   }
 
   /**
-   * Compute initial homography using default corner coordinates.
+   * Calcule l'homographie initiale avec les coins caméra par défaut.
    */
   computeDefaultHomography() {
     try {
@@ -56,10 +55,10 @@ export class BoardCalibrator {
   }
 
   /**
-   * Calibrate using 4 provided camera corners.
-   * @param {number[][]} srcCorners - 4 x 2 array of camera pixel coordinates
-   * @param {number[][]} [dstCorners] - 4 x 2 array of target board coordinates
-   * @returns {boolean} Success status
+   * Calibre la matrice H à partir de 4 coins caméra fournis.
+   * @param {number[][]} srcCorners - Tableau 4 x 2 des coordonnées pixels caméra
+   * @param {number[][]} [dstCorners] - Tableau 4 x 2 des coordonnées cibles du tableau
+   * @returns {boolean} Succès de la calibration
    */
   calibrate(srcCorners, dstCorners = null) {
     if (!srcCorners || srcCorners.length !== 4) {
@@ -85,8 +84,7 @@ export class BoardCalibrator {
   }
 
   /**
-   * Validate homography against a set of known ground-truth camera -> board pairs.
-   * Computes real Euclidean reprojection error in pixels.
+   * Valide l'homographie sur un jeu de paires connues (erreur euclidienne en pixels).
    * @param {Array<{camera: number[], board: number[]}>} validationPairs
    * @returns {{meanErrorPx: number, maxErrorPx: number}}
    */
@@ -120,7 +118,7 @@ export class BoardCalibrator {
   }
 
   /**
-   * Save calibration data safely to browser localStorage with try/catch.
+   * Sauvegarde la calibration dans localStorage (protégé par try/catch).
    */
   saveToLocalStorage(key = LOCAL_STORAGE_KEY) {
     try {
@@ -142,7 +140,7 @@ export class BoardCalibrator {
   }
 
   /**
-   * Load previously saved calibration data from browser localStorage.
+   * Charge une calibration sauvegardée depuis localStorage.
    */
   loadFromLocalStorage(key = LOCAL_STORAGE_KEY) {
     try {
@@ -168,7 +166,7 @@ export class BoardCalibrator {
   }
 
   /**
-   * Clear saved calibration and reset to defaults.
+   * Efface la calibration sauvegardée et restaure les valeurs par défaut.
    */
   reset() {
     try {

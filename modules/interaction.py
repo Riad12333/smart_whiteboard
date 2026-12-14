@@ -1,12 +1,8 @@
 """
-Interaction manager module (Steps 7, 8, 9 & 10).
-Integrates:
-  - Excalidraw UI navigation
-  - Drawing interactions (colors, eraser, thicknesses, undo, pen toggle)
-  - Image Zoom interactions (Zoom in, Zoom out, Reset)
-  - Lesson sequence interactions (Next page, Prev page, Annotate)
-  - Global Reset & Recalibration
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
+Rôle : Gestionnaire d'interactions reliant pointeur, clics télécommande et vues UI.
+Entrée : Dictionnaire pointeur (u, v, detected) et événement télécommande.
+Sortie : Code d'action exécutée (navigation, dessin, zoom, leçon, reset) ou None.
+Étapes : Test survol boutons -> routage selon vue active -> déclenchement d'action.
 """
 
 import sys
@@ -25,7 +21,7 @@ from modules.interface import Button, WhiteboardInterface
 
 
 class InteractionManager:
-    """Coordinates pointer tracking, remote control click events, and interface navigation."""
+    """Coordonne le suivi du pointeur, les clics télécommande et la navigation UI."""
 
     def __init__(self, interface: WhiteboardInterface):
         self.interface = interface
@@ -34,24 +30,22 @@ class InteractionManager:
     def process_interaction(
         self, pointer: Dict[str, Union[bool, float, int]], remote_event: Optional[str]
     ) -> Optional[str]:
-        """
-        Process current frame tracking coordinates and remote HID button events.
-        """
+        """Traite la position du pointeur et l'événement télécommande de la frame courante."""
         u = float(pointer.get("u", 0.0))
         v = float(pointer.get("v", 0.0))
         detected = bool(pointer.get("detected", False))
 
-        # Check button hover and magnetic snap
+        # Test de survol et aimantation magnétique
         hovered_btn = self.interface.update_hover(u, v) if detected else None
 
-        # 1. If inside DRAWING_VIEW
+        # 1. Mode Dessin Libre (DRAWING_VIEW)
         if self.interface.current_view == "DRAWING_VIEW":
             if remote_event == "LEFT_CLICK":
                 self.interface.trigger_click_ripple(u, v)
                 if hovered_btn is not None:
                     return self._handle_button_action(hovered_btn.button_id)
                 else:
-                    # Clicking on canvas toggles Pen Down <-> Pen Up
+                    # Un clic sur le canevas bascule Stylo posé <-> Stylo levé
                     state = self.interface.drawing_engine.toggle_pen()
                     self.last_action_message = f"Stylo: {'POSE' if state else 'LEVE'}"
                     return "TOGGLE_PEN"
@@ -59,23 +53,22 @@ class InteractionManager:
             elif remote_event == "RIGHT_CLICK":
                 self.interface.trigger_click_ripple(u, v)
                 if self.interface.drawing_engine.is_pen_down:
-                    # Next pour lever / Previous pour annuler
                     self.interface.drawing_engine.set_pen_state(False)
                     self.last_action_message = "Stylo levé"
                     return "TOGGLE_PEN"
                 else:
-                    # If pen already up, right-click triggers Undo
+                    # Si le stylo est déjà levé, le clic droit déclenche Undo
                     self.interface.drawing_engine.undo()
                     self.last_action_message = "Trait annulé (Undo)"
                     return "UNDO"
 
-            # If pen is down, add point to continuous stroke
+            # Si le stylo est posé, ajoute le point au trait continu
             if detected and self.interface.drawing_engine.is_pen_down:
                 self.interface.drawing_engine.add_point(u, v)
 
             return None
 
-        # 2. If inside LESSON_VIEW with active annotation mode
+        # 2. Mode Leçon avec annotations actives (LESSON_VIEW)
         if self.interface.current_view == "LESSON_VIEW":
             if self.interface.lesson_viewer.is_annotation_active:
                 if remote_event == "LEFT_CLICK" and hovered_btn is None and (v < self.interface.height - 90):
@@ -85,7 +78,7 @@ class InteractionManager:
                 if detected and self.interface.lesson_viewer.annotation_engine.is_pen_down and (v < self.interface.height - 90):
                     self.interface.lesson_viewer.annotation_engine.add_point(u, v)
 
-        # 3. Universal RIGHT_CLICK: Back to Main Menu from any submenu
+        # 3. Clic droit universel : retour au menu principal depuis un sous-menu
         if remote_event == "RIGHT_CLICK":
             self.interface.trigger_click_ripple(u, v)
             if self.interface.current_view != "MAIN":
@@ -94,7 +87,7 @@ class InteractionManager:
                 return "BACK_TO_MAIN"
             return None
 
-        # 4. LEFT_CLICK on hovered button
+        # 4. Clic gauche sur un bouton survolé
         if remote_event == "LEFT_CLICK" and hovered_btn is not None:
             self.interface.trigger_click_ripple(u, v)
             hovered_btn.is_active = True
@@ -103,7 +96,7 @@ class InteractionManager:
         return None
 
     def _handle_button_action(self, btn_id: str) -> str:
-        """Route button identifier to corresponding application subsystem action."""
+        """Associe l'identifiant d'un bouton à l'action applicative correspondante."""
         # Main Navigation
         if btn_id in ("nav_home", "btn_back"):
             self.interface.set_view("MAIN")

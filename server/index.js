@@ -14,11 +14,30 @@
 // Start:  cd server && npm install && npm start      (PORT=8080 by default)
 
 import http from "node:http";
+import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import {
+  computeCalibrationMetrics,
+  deleteSavedCalibration,
+  estimateHomographyNormalizedDLT,
+  loadSavedCalibration,
+  saveCalibration,
+} from "./calibration.js";
+import {
+  canChangePulse,
+  computePulseStats,
+  computeQuizResults,
+  isValidPulseValue,
+  pulseStatsEqual,
+  recordQuizAnswer,
+  revealQuiz,
+  sanitizeQuizStart,
+  toPublicQuiz,
+} from "./liveStats.js";
 
 const PORT = Number(process.env.PORT) || 8080;
 const ALLOW_REMOTE_TEACHER = process.env.ALLOW_REMOTE_TEACHER === "1";
@@ -26,10 +45,12 @@ const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 // Limits that protect the teacher from a misbehaving student device.
 const MAX_STUDENT_MESSAGE_BYTES = 256 * 1024;
+const MAX_STUDENT_SMALL_MESSAGE_BYTES = 2048;
 const MAX_NAME_LENGTH = 40;
 const MAX_QUESTION_LENGTH = 500;
 const MAX_STROKE_POINTS = 8000;
 const QUESTION_COOLDOWN_MS = 3000;
+const PULSE_COOLDOWN_MS = 1000;
 
 /* ==================== Static file server ==================== */
 
@@ -64,6 +85,78 @@ const server = http.createServer((req, res) => {
     res.writeHead(302, { Location: "/app/" }).end();
     return;
   }
+  if (urlPath === "/api/calibration" && req.method === "GET") {
+    const saved = loadSavedCalibration();
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(saved || { calibrated: false }));
+    return;
+  }
+  if (urlPath === "/api/calibration" && req.method === "DELETE") {
+    deleteSavedCalibration();
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true, calibrated: false }));
+    return;
+  }
+  if (urlPath === "/api/calibration/solve" && req.method === "POST") {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total <= 256 * 1024) chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const srcPoints = body.srcPoints;
+        const dstPoints = body.dstPoints;
+        const uiSize = Array.isArray(body.uiSize) ? body.uiSize : [1280, 720];
+        const mode = typeof body.mode === "string" ? body.mode : "projected_dlt";
+        const H = estimateHomographyNormalizedDLT(srcPoints, dstPoints);
+        const metrics = computeCalibrationMetrics(H, srcPoints, dstPoints, body.cornerGroups || null);
+        const record = {
+          calibrated: true,
+          mode,
+          H,
+          uiSize,
+          srcPoints,
+          dstPoints,
+          ...metrics,
+          updatedAt: new Date().toISOString(),
+        };
+        saveCalibration(record);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, ...record }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || "Invalid calibration payload" }));
+      }
+    });
+    return;
+  }
+  if (urlPath.startsWith("/api/pollinations")) {
+    const targetPath = urlPath.replace(/^\/api\/pollinations/, "") || "/";
+    const query = (req.url || "").includes("?") ? (req.url || "").slice((req.url || "").indexOf("?")) : "";
+    const proxyReq = https.request(
+      `https://text.pollinations.ai${targetPath}${query}`,
+      {
+        method: req.method || "POST",
+        headers: {
+          "content-type": req.headers["content-type"] || "application/json",
+          accept: req.headers["accept"] || "text/event-stream, text/plain, */*",
+        },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on("error", () => {
+      if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain" });
+      res.end("Pollinations proxy error");
+    });
+    req.pipe(proxyReq);
+    return;
+  }
   // Resolve inside WEB_ROOT only (blocks ../ path traversal).
   let filePath = path.resolve(WEB_ROOT, "." + urlPath);
   if (filePath !== WEB_ROOT && !filePath.startsWith(WEB_ROOT + path.sep)) {
@@ -91,7 +184,7 @@ const newId = (prefix) => `${prefix}${nextId++}`;
 let teacher = null;
 let teacherId = null;
 
-/** studentId -> { ws, name, handRaised, canDraw, lastQuestionAt } */
+/** studentId -> { ws, name, handRaised, canDraw, lastQuestionAt, pulse, lastPulseAt } */
 const students = new Map();
 
 /** Latest board snapshot from the teacher (sent to students who join late). */
@@ -102,6 +195,36 @@ let boardAssets = {};
 let questions = [];
 /** Whether the teacher is currently sharing their camera. */
 let cameraOn = false;
+/** Current quick quiz state & cumulative session leaderboard. */
+let activeQuiz = null;
+const quizScores = new Map();
+/** Throttled pulse stats state for teacher. */
+let lastPulseSent = { ok: 0, half: 0, lost: 0, total: 0 };
+let lastPulseSentAt = 0;
+let pulseTimer = null;
+
+function flushPulseStats(force = false) {
+  if (pulseTimer) {
+    clearTimeout(pulseTimer);
+    pulseTimer = null;
+  }
+  const stats = computePulseStats(students.values());
+  if (!force && pulseStatsEqual(stats, lastPulseSent)) return;
+  lastPulseSent = stats;
+  lastPulseSentAt = Date.now();
+  send(teacher, { type: "pulse_stats", stats });
+}
+
+function schedulePulseBroadcast() {
+  const wait = Math.max(0, 1000 - (Date.now() - lastPulseSentAt));
+  if (wait === 0) {
+    flushPulseStats();
+    return;
+  }
+  if (!pulseTimer) {
+    pulseTimer = setTimeout(() => flushPulseStats(), wait);
+  }
+}
 
 function send(ws, msg) {
   if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
@@ -219,6 +342,9 @@ wss.on("connection", (ws, req) => {
           lanAddresses: lanAddresses(),
           port: PORT,
           questions,
+          pulseStats: computePulseStats(students.values()),
+          quiz: activeQuiz ? { ...toPublicQuiz(activeQuiz), correctIndices: activeQuiz.correctIndices } : null,
+          quizResults: computeQuizResults(activeQuiz, quizScores),
         });
         sendRoster();
         broadcastToStudents({ type: "teacher", online: true, id: teacherId });
@@ -230,7 +356,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
       const id = newId("s");
-      students.set(id, { ws, name, handRaised: false, canDraw: false, lastQuestionAt: 0 });
+      students.set(id, { ws, name, handRaised: false, canDraw: false, lastQuestionAt: 0, pulse: null, lastPulseAt: 0 });
       me = { role: "student", id };
       send(ws, {
         type: "welcome",
@@ -243,6 +369,10 @@ wss.on("connection", (ws, req) => {
         board,
         assets: boardAssets,
         questions,
+        myPulse: null,
+        quiz: toPublicQuiz(activeQuiz),
+        quizResults: activeQuiz?.revealed ? computeQuizResults(activeQuiz, quizScores) : null,
+        myQuizChoices: activeQuiz?.answers.get(id)?.choices ?? null,
       });
       sendStudentStatus(id);
       sendRoster();
@@ -255,7 +385,13 @@ wss.on("connection", (ws, req) => {
       switch (msg.type) {
         case "board": {
           if (msg.assets && typeof msg.assets === "object") Object.assign(boardAssets, msg.assets);
-          board = { page: msg.page, pageIdx: msg.pageIdx, pageCount: msg.pageCount, view: msg.view };
+          board = {
+            page: msg.page,
+            pageIdx: msg.pageIdx,
+            pageCount: msg.pageCount,
+            view: msg.view,
+            docPreview: msg.docPreview ?? null,
+          };
           broadcastToStudents({ type: "board", ...board, assets: msg.assets || undefined });
           break;
         }
@@ -305,11 +441,50 @@ wss.on("connection", (ws, req) => {
           broadcastToStudents({ type: "camera", on: cameraOn });
           break;
         }
+        case "pulse_reset": {
+          for (const st of students.values()) {
+            st.pulse = null;
+          }
+          broadcastToStudents({ type: "my_pulse", value: null });
+          flushPulseStats(true);
+          break;
+        }
+        case "quiz_start": {
+          const quiz = sanitizeQuizStart(msg, newId("qz-"));
+          if (!quiz) break;
+          activeQuiz = quiz;
+          broadcastToStudents({ type: "quiz_start", quiz: toPublicQuiz(activeQuiz) });
+          send(teacher, {
+            type: "quiz_state",
+            quiz: toPublicQuiz(activeQuiz),
+            results: computeQuizResults(activeQuiz, quizScores),
+          });
+          break;
+        }
+        case "quiz_reveal": {
+          if (!activeQuiz || (msg.id && msg.id !== activeQuiz.id)) break;
+          const revealed = revealQuiz(
+            activeQuiz,
+            msg.correctIndices ?? msg.correctIndex,
+            msg.explanations ?? (msg.explanation ? [msg.explanation] : undefined),
+            quizScores
+          );
+          if (!revealed) break;
+          const results = computeQuizResults(activeQuiz, quizScores);
+          broadcastAll({ type: "quiz_reveal", quiz: toPublicQuiz(activeQuiz), results });
+          break;
+        }
+        case "quiz_clear": {
+          activeQuiz = null;
+          broadcastAll({ type: "quiz_clear" });
+          break;
+        }
       }
       return;
     }
 
     // ---------- Student messages ----------
+    if (msg.type !== "draw" && msg.type !== "rtc" && raw.length > MAX_STUDENT_SMALL_MESSAGE_BYTES) return;
     const s = students.get(me.id);
     if (!s) return;
     switch (msg.type) {
@@ -351,6 +526,28 @@ wss.on("connection", (ws, req) => {
         if (msg.to === teacherId) send(teacher, { type: "rtc", from: me.id, data: msg.data });
         break;
       }
+      case "pulse": {
+        if (!isValidPulseValue(msg.value)) break;
+        const now = Date.now();
+        if (!canChangePulse(s.lastPulseAt, now, PULSE_COOLDOWN_MS)) {
+          send(ws, { type: "notice", message: "Patientez 1 seconde avant de changer d'état." });
+          break;
+        }
+        s.lastPulseAt = now;
+        s.pulse = msg.value;
+        send(ws, { type: "my_pulse", value: s.pulse });
+        schedulePulseBroadcast();
+        break;
+      }
+      case "quiz_answer": {
+        if (!activeQuiz || msg.id !== activeQuiz.id) break;
+        const payloadChoices = Array.isArray(msg.choices) ? msg.choices : msg.index;
+        const res = recordQuizAnswer(activeQuiz, me.id, s.name, payloadChoices);
+        if (!res.ok) break;
+        send(ws, { type: "quiz_answer_ack", id: activeQuiz.id, choices: res.choices });
+        send(teacher, { type: "quiz_results", results: computeQuizResults(activeQuiz, quizScores) });
+        break;
+      }
     }
   });
 
@@ -365,7 +562,9 @@ wss.on("connection", (ws, req) => {
       }
       return;
     }
+    const leaving = students.get(me.id);
     students.delete(me.id);
+    if (leaving?.pulse) schedulePulseBroadcast();
     sendRoster();
   });
 });

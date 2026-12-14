@@ -1,14 +1,8 @@
 /**
- * Machine Learning Hand Detector for Web (Step 4quinquies - Partie 3).
- * Uses local MediaPipe Tasks Vision (HandLandmarker) running via WebAssembly SIMD
- * without external CDN dependencies at runtime.
- *
- * Conforms strictly to docs/PROTOCOL.md:
- *   - Landmark 8 (Index Fingertip) tracking
- *   - Spatial multi-hand arbitration (nearest to last position or highest confidence)
- *   - Rotation-invariant pointing posture verification
- *   - 1€ (One Euro) adaptive filtering + circular deadzone
- *   - Calibrated board polygon confinement
+ * Rôle : Détecteur ML de main (MediaPipe Tasks Vision WASM) avec filtre 1-Euro et pincement.
+ * Entrée : Élément <video> actif et polygone optionnel du tableau calibré.
+ * Sortie : Objet pointeur (detected, x, y, raw_x, raw_y, pointing, pinching, landmarks).
+ * Étapes : Inférence WASM -> validation posture/ROI -> zone morte + 1-Euro -> détection pincement.
  */
 
 import { FilesetResolver, HandLandmarker } from "./libs/vision_bundle.mjs";
@@ -72,7 +66,7 @@ export class OneEuroFilter {
 }
 
 /**
- * Verify if 21-landmarks hand is in an index-pointing posture.
+ * Vérifie si la main (21 landmarks) est en posture de pointage (index tendu, autres doigts repliés).
  */
 export function verifyPointingPosture(landmarks) {
   if (!landmarks || landmarks.length !== 21) return false;
@@ -106,7 +100,7 @@ export class WebHandMLDetector {
     this.requirePointing = dml.require_pointing || false;
     this.boardMargin = dml.board_margin || 30.0;
 
-    // Filters for X and Y
+    // Filtres 1-Euro pour X et Y
     this.fx = new OneEuroFilter(dml.one_euro_min_cutoff || 1.0, dml.one_euro_beta || 0.007, dml.one_euro_d_cutoff || 1.0);
     this.fy = new OneEuroFilter(dml.one_euro_min_cutoff || 1.0, dml.one_euro_beta || 0.007, dml.one_euro_d_cutoff || 1.0);
 
@@ -118,7 +112,7 @@ export class WebHandMLDetector {
   }
 
   /**
-   * Asynchronously load local MediaPipe Tasks wasm and task model without CDN.
+   * Charge localement MediaPipe Tasks WASM et le modèle hand_landmarker.task sans CDN externe.
    */
   async init(wasmPath = "./models/wasm", modelPath = "./models/hand_landmarker.task") {
     try {
@@ -133,9 +127,9 @@ export class WebHandMLDetector {
           },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.6
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45
         });
       } catch (gpuErr) {
         console.warn("[WebHandMLDetector] GPU delegate unavailable, falling back to CPU:", gpuErr.message);
@@ -146,9 +140,9 @@ export class WebHandMLDetector {
           },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.6
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45
         });
       }
 
@@ -169,7 +163,7 @@ export class WebHandMLDetector {
 
   _isInsideBoard(x, y) {
     if (!this.boardPolygon) return true;
-    // Ray-casting algorithm with margin
+    // Algorithme du lancer de rayon (ray-casting) pour tester l'inclusion dans le polygone
     let inside = false;
     const pts = this.boardPolygon;
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -182,8 +176,7 @@ export class WebHandMLDetector {
   }
 
   /**
-   * Process a live HTMLVideoElement frame.
-   * Conforms strictly to docs/PROTOCOL.md.
+   * Traite une frame vidéo et retourne l'état du pointeur (Landmark 8) + pincement.
    */
   detect(videoElement, timestampMs = null) {
     const t0 = performance.now();
@@ -215,14 +208,14 @@ export class WebHandMLDetector {
         ? results.handedness[h][0].score
         : 0.9;
 
-      // Convert normalized landmarks to camera pixel coordinates
+      // Conversion des landmarks normalisés [0, 1] en pixels caméra
       const pixelLms = rawLms.map(p => [p.x * vw, p.y * vh, p.z * vw]);
 
-      // Landmark 8: Index Fingertip
+      // Landmark 8 : bout de l'index
       const tipX = pixelLms[8][0];
       const tipY = pixelLms[8][1];
 
-      // Bounding box
+      // Boîte englobante
       const xs = pixelLms.map(p => p[0]);
       const ys = pixelLms.map(p => p[1]);
       const minX = Math.min(...xs);
@@ -243,14 +236,14 @@ export class WebHandMLDetector {
       });
     }
 
-    // Filter by pointing posture if required
+    // Filtrage par posture de pointage si activé
     let validCandidates = candidates;
     if (this.requirePointing) {
       const pointingOnly = candidates.filter(c => c.pointing);
       if (pointingOnly.length > 0) validCandidates = pointingOnly;
     }
 
-    // Filter by board bounds
+    // Filtrage par polygone du tableau calibré
     if (this.boardPolygon) {
       const insideOnly = validCandidates.filter(c => this._isInsideBoard(c.tipX, c.tipY));
       if (insideOnly.length > 0) validCandidates = insideOnly;
@@ -260,7 +253,7 @@ export class WebHandMLDetector {
       return this._makeLostResult(performance.now() - t0);
     }
 
-    // Multi-hand arbitration: closest to last position, or highest score
+    // Arbitrage multi-mains : la plus proche de lastPos, sinon score maximal
     let best = validCandidates[0];
     if (this.lastPos) {
       const [lx, ly] = this.lastPos;
@@ -274,7 +267,7 @@ export class WebHandMLDetector {
     const rawX = best.tipX;
     const rawY = best.tipY;
 
-    // Apply Deadzone + 1€ Filter
+    // Stabilisation : zone morte circulaire + filtre adaptatif 1-Euro
     let smX, smY;
     if (!this.lastSmoothed) {
       smX = rawX;
@@ -296,7 +289,7 @@ export class WebHandMLDetector {
     this.lastPos = [rawX, rawY];
     this.lostFramesCount = 0;
 
-    // Scale-invariant Pinch detection (Thumb tip L4 to Index tip L8 vs Palm size L0-L9)
+    // Détection de pincement invariante à l'échelle (dist(pouce L4, index L8) / taille paume L0-L9) avec hystérésis
     const lms = best.landmarks;
     const palmSize = Math.max(10.0, Math.hypot(lms[9][0] - lms[0][0], lms[9][1] - lms[0][1]));
     const pinchDist = Math.hypot(lms[4][0] - lms[8][0], lms[4][1] - lms[8][1]);

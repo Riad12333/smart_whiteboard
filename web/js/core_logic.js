@@ -1,29 +1,23 @@
 /**
- * Pure Mathematical and Algorithmic Core for Smart Interactive Whiteboard (Web Version).
- * 1-to-1 JavaScript ES Module port of modules/core_logic.py:
- *   - Direct Linear Transform (DLT) 8x8 projective homography solver (Gaussian elimination with partial pivoting)
- *   - Homogeneous projective coordinate transformation & clamping
- *   - Circular jitter deadzone filter
- *   - 1€ (One Euro) adaptive smoothing alpha
- *   - Integer Bresenham line algorithm
- *   - Pure stroke state transitions (Undo / Redo)
- *
- * Stateless, zero dependencies, deterministic math.
+ * Rôle : Primitives mathématiques pures (portage 1-pour-1 de modules/core_logic.py).
+ * Entrée : Paires de points, coordonnées 2D et historiques de traits.
+ * Sortie : Matrice H 3x3, points projetés/filtrés, pixels Bresenham et états Undo/Redo.
+ * Étapes : Pivot de Gauss (DLT) -> projection homogène -> zone morte -> Bresenham -> traits.
  */
 
 /**
- * Solve linear system Ax = b using Gaussian elimination with partial pivoting.
- * @param {number[][]} A - n x n matrix
- * @param {number[]} b - length n vector
- * @returns {number[]} solution vector x
+ * Résout le système linéaire Ax = b par élimination de Gauss-Jordan avec pivot partiel.
+ * @param {number[][]} A - Matrice n x n
+ * @param {number[]} b - Vecteur de taille n
+ * @returns {number[]} Vecteur solution x
  */
 export function solveLinearSystem(A, b) {
   const n = b.length;
-  // Augmented matrix [A | b]
+  // Matrice augmentée [A | b]
   const M = A.map((row, i) => [...row, b[i]]);
 
   for (let i = 0; i < n; i++) {
-    // Partial pivoting: find maximum element in column i
+    // Pivot partiel : recherche du maximum absolu dans la colonne i
     let maxRow = i;
     for (let k = i + 1; k < n; k++) {
       if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) {
@@ -31,7 +25,6 @@ export function solveLinearSystem(A, b) {
       }
     }
 
-    // Swap rows
     if (maxRow !== i) {
       const temp = M[i];
       M[i] = M[maxRow];
@@ -43,12 +36,12 @@ export function solveLinearSystem(A, b) {
       throw new Error(`Degenerate matrix: pivot is near-zero at index ${i}.`);
     }
 
-    // Normalize pivot row
+    // Normalisation de la ligne pivot
     for (let j = i; j <= n; j++) {
       M[i][j] /= pivot;
     }
 
-    // Eliminate other rows (Gauss-Jordan)
+    // Élimination des autres lignes
     for (let k = 0; k < n; k++) {
       if (k !== i) {
         const factor = M[k][i];
@@ -65,11 +58,10 @@ export function solveLinearSystem(A, b) {
 }
 
 /**
- * Compute 3x3 projective homography matrix H using 4 point pairs (DLT).
- * Maps src_points (camera) to dst_points (board): [u, v, 1]^T ~ H * [x, y, 1]^T
- * @param {number[][]} srcPoints - 4 x 2 array of camera points
- * @param {number[][]} dstPoints - 4 x 2 array of board points
- * @returns {number[][]} 3 x 3 projective matrix with H[2][2] = 1.0
+ * Calcule l'homographie 3x3 H depuis 4 paires de points (DLT, h33 = 1).
+ * @param {number[][]} srcPoints - 4 x 2 points caméra
+ * @param {number[][]} dstPoints - 4 x 2 points tableau
+ * @returns {number[][]} Matrice 3 x 3 avec H[2][2] = 1.0
  */
 export function compute_homography_dlt(srcPoints, dstPoints) {
   if (srcPoints.length !== 4 || dstPoints.length !== 4) {
@@ -85,11 +77,11 @@ export function compute_homography_dlt(srcPoints, dstPoints) {
     const u = dstPoints[i][0];
     const v = dstPoints[i][1];
 
-    // Equation for u: h11*x + h12*y + h13 - u*h31*x - u*h32*y = u
+    // Équation pour u : h11*x + h12*y + h13 - u*h31*x - u*h32*y = u
     A[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y];
     b[2 * i] = u;
 
-    // Equation for v: h21*x + h22*y + h23 - v*h31*x - v*h32*y = v
+    // Équation pour v : h21*x + h22*y + h23 - v*h31*x - v*h32*y = v
     A[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y];
     b[2 * i + 1] = v;
   }
@@ -104,11 +96,11 @@ export function compute_homography_dlt(srcPoints, dstPoints) {
 }
 
 /**
- * Transform a single camera point (x, y) into projected board coordinates (u, v) using H.
- * @param {number} x - Camera X
- * @param {number} y - Camera Y
- * @param {number[][]} H - 3x3 homography matrix
- * @param {number[]|null} clampBounds - Optional [max_u, max_v]
+ * Projette un point caméra (x, y) en coordonnées tableau (u, v) via H.
+ * @param {number} x
+ * @param {number} y
+ * @param {number[][]} H - Matrice d'homographie 3x3
+ * @param {number[]|null} clampBounds - Bornes optionnelles [max_u, max_v]
  * @returns {number[]} [u, v]
  */
 export function transform_point_homography(x, y, H, clampBounds = null) {
@@ -130,13 +122,8 @@ export function transform_point_homography(x, y, H, clampBounds = null) {
 }
 
 /**
- * Circular deadzone filter around previous coordinate to suppress hand tremor.
- * @param {number} currX
- * @param {number} currY
- * @param {number|null} prevX
- * @param {number|null} prevY
- * @param {number} deadzoneRadius
- * @returns {[number, number, boolean]} [x, y, wasFrozen]
+ * Filtre zone morte circulaire autour du point précédent pour supprimer le tremblement.
+ * @returns {[number, number, boolean]} [x, y, figé]
  */
 export function apply_deadzone(currX, currY, prevX, prevY, deadzoneRadius) {
   if (prevX === null || prevY === null || prevX === undefined || prevY === undefined) {
@@ -151,10 +138,7 @@ export function apply_deadzone(currX, currY, prevX, prevY, deadzoneRadius) {
 }
 
 /**
- * Compute low-pass filter alpha smoothing factor from cutoff frequency.
- * @param {number} cutoffHz
- * @param {number} dtSec
- * @returns {number} alpha in (0, 1]
+ * Calcule le facteur de lissage alpha du filtre passe-bas 1-Euro depuis la fréquence de coupure.
  */
 export function compute_one_euro_alpha(cutoffHz, dtSec) {
   const tau = 1.0 / (2.0 * Math.PI * cutoffHz);
@@ -163,13 +147,7 @@ export function compute_one_euro_alpha(cutoffHz, dtSec) {
 }
 
 /**
- * Integer Bresenham line algorithm.
- * Produces contiguous sequence of 8-connected grid coordinates.
- * @param {number} x0
- * @param {number} y0
- * @param {number} x1
- * @param {number} y1
- * @returns {number[][]} Array of [x, y] integer coordinates
+ * Algorithme entier de Bresenham générant une ligne 8-connexe sans division flottante.
  */
 export function bresenham_line(x0, y0, x1, y1) {
   const points = [];
@@ -204,7 +182,7 @@ export function bresenham_line(x0, y0, x1, y1) {
 }
 
 /**
- * Create a new stroke record.
+ * Crée un nouvel enregistrement de trait.
  */
 export function create_stroke(tool, colorRgb, thickness) {
   return {
@@ -216,7 +194,7 @@ export function create_stroke(tool, colorRgb, thickness) {
 }
 
 /**
- * Immutably append a coordinate [x, y] to a stroke.
+ * Ajoute un point [x, y] de façon immuable à un trait.
  */
 export function add_point_to_stroke(stroke, x, y) {
   return {
@@ -226,7 +204,7 @@ export function add_point_to_stroke(stroke, x, y) {
 }
 
 /**
- * Pure Undo operation: pops last stroke from history into redoStack.
+ * Opération Undo pure : déplace le dernier trait de history vers redoStack.
  */
 export function undo_stroke(history, redoStack) {
   if (!history || history.length === 0) {
@@ -239,7 +217,7 @@ export function undo_stroke(history, redoStack) {
 }
 
 /**
- * Pure Redo operation: pops last stroke from redoStack into history.
+ * Opération Redo pure : restaure le dernier trait de redoStack dans history.
  */
 export function redo_stroke(history, redoStack) {
   if (!redoStack || redoStack.length === 0) {

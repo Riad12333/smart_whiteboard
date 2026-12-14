@@ -1,13 +1,13 @@
 /**
- * Global Viewport Interaction, Hit-Testing & Magnetic Snapping (Partie 5bis).
- * Decouples hand/marker pointer from canvas bounds so it can reach the entire window
- * (including HTML toolbars) while keeping canvas (u, v) mapping for drawing.
+ * Rôle : Interaction globale viewport, test de collision (hit-test) et aimantation magnétique.
+ * Entrée : Coordonnées caméra/viewport, cibles HTML ([data-hand-target]) et état pincement.
+ * Sortie : Coordonnées écran/canevas (clientX, clientY, u, v) et cible survolée.
+ * Étapes : Caméra->viewport (miroir + marge) -> hit-test/aimantation -> dwell-click/pincement.
  */
 
 /**
- * Convert smoothed camera coordinates (camX, camY) into full-window viewport coordinates (clientX, clientY).
- * Applies horizontal mirroring (for selfie webcams) and an edge safety margin so the user
- * can comfortably reach top toolbars and screen edges.
+ * Convertit les coordonnées caméra lissées en coordonnées fenêtre (clientX, clientY).
+ * Applique un miroir horizontal (webcam selfie) et une marge de sécurité aux bords.
  */
 export function cameraToViewport(
   camX,
@@ -17,7 +17,10 @@ export function cameraToViewport(
   viewW,
   viewH,
   mirror = true,
-  edgeMarginPct = 0.08
+  edgeMarginPct = 0.14,
+  bottomMarginPct = 0.24,
+  rightMarginPct = 0.18,
+  topMarginPct = 0.08
 ) {
   let nx = camX / Math.max(1, camW);
   let ny = camY / Math.max(1, camH);
@@ -26,11 +29,17 @@ export function cameraToViewport(
     nx = 1.0 - nx;
   }
 
-  // Remap [edgeMarginPct, 1 - edgeMarginPct] -> [0, 1]
-  const m = Math.max(0.0, Math.min(0.4, edgeMarginPct));
-  const span = 1.0 - 2.0 * m;
-  const rx = (nx - m) / span;
-  const ry = (ny - m) / span;
+  // Remap [mLeft, 1 - mRight] horizontally and [mTop, 1 - mBottom] vertically -> [0, 1]
+  // Larger right & bottom margins let the user reach extreme right and bottom of the UI
+  // before the hand exits the webcam frame.
+  const mLeft = Math.max(0.0, Math.min(0.4, edgeMarginPct));
+  const mRight = Math.max(mLeft, Math.min(0.45, rightMarginPct ?? 0.18));
+  const mTop = Math.max(0.0, Math.min(0.4, topMarginPct ?? 0.08));
+  const mBottom = Math.max(mTop, Math.min(0.45, bottomMarginPct ?? 0.24));
+  const spanX = Math.max(0.1, 1.0 - mLeft - mRight);
+  const spanY = Math.max(0.1, 1.0 - mTop - mBottom);
+  const rx = (nx - mLeft) / spanX;
+  const ry = (ny - mTop) / spanY;
 
   const clientX = Math.max(0, Math.min(viewW, rx * viewW));
   const clientY = Math.max(0, Math.min(viewH, ry * viewH));
@@ -39,8 +48,7 @@ export function cameraToViewport(
 }
 
 /**
- * Convert viewport coordinates (clientX, clientY) into canvas coordinates (u, v)
- * when the pointer is over the canvas.
+ * Convertit les coordonnées viewport (clientX, clientY) en coordonnées canevas (u, v).
  */
 export function viewportToCanvas(clientX, clientY, canvasRect, canvasWidth, canvasHeight) {
   if (!canvasRect || canvasRect.width <= 0 || canvasRect.height <= 0) {
@@ -64,8 +72,8 @@ export function viewportToCanvas(clientX, clientY, canvasRect, canvasWidth, canv
 }
 
 /**
- * Pure hit-test using document.elementFromPoint (or injected function for Node tests).
- * Returns the interactive target element ([data-hand-target] or [data-action]) under (clientX, clientY), or null.
+ * Test de collision sous (clientX, clientY) via document.elementFromPoint.
+ * Retourne l'élément interactif ([data-hand-target] ou [data-action]) ou null.
  */
 export function hitTest(clientX, clientY, elementFromPointFn = null) {
   const fn = elementFromPointFn || (typeof document !== "undefined" ? (x, y) => document.elementFromPoint(x, y) : null);
@@ -85,8 +93,7 @@ export function hitTest(clientX, clientY, elementFromPointFn = null) {
 }
 
 /**
- * Find the nearest interactive target within magnetRadiusPx of (clientX, clientY).
- * Computes distance to the element's bounding box edge and snaps to its center.
+ * Trouve la cible interactive la plus proche dans un rayon magnetRadiusPx et aimante vers son centre.
  */
 export function findMagneticTarget(clientX, clientY, targets, magnetRadiusPx = 75.0) {
   let bestTarget = null;
@@ -131,7 +138,7 @@ export function findMagneticTarget(clientX, clientY, targets, magnetRadiusPx = 7
 }
 
 /**
- * Resolve final global pointer coordinates, hover target, and magnetic snap state.
+ * Résout la position finale du pointeur, la cible survolée et l'état d'aimantation.
  */
 export function resolveHandPointer(clientX, clientY, options = {}) {
   const {
@@ -194,8 +201,7 @@ export class InteractionManager {
   }
 
   /**
-   * Resolve global viewport position, update .hand-hover CSS state,
-   * handle Dwell-Click & Pinch gestures, and return canvas (u, v).
+   * Met à jour le pointeur global, la classe .hand-hover, le dwell-click et le pincement.
    */
   updateGlobalPointer(rawClientX, rawClientY, isPinching = false, nowMs = null) {
     const now = nowMs !== null ? nowMs : performance.now();
@@ -296,7 +302,7 @@ export class InteractionManager {
   }
 
   /**
-   * Handle discrete remote click (LEFT_CLICK / RIGHT_CLICK) at current global pointer state.
+   * Traite un clic discret de télécommande (LEFT_CLICK / RIGHT_CLICK) à la position courante.
    */
   handleRemoteEvent(eventName, pointerState) {
     if (!eventName) return;

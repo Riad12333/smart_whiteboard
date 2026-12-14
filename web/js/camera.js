@@ -1,7 +1,8 @@
 /**
- * Camera Acquisition Module for Smart Interactive Whiteboard (Web Version).
- * Handles getUserMedia on localhost / HTTPS, graceful fallback to MOUSE mode
- * when camera is unavailable or permission is denied, and explicit privacy guarantees.
+ * Rôle : Acquisition vidéo navigateur (getUserMedia) avec repli automatique en mode SOURIS.
+ * Entrée : Résolution cible (targetWidth, targetHeight) et permissions navigateur.
+ * Sortie : Élément <video> alimenté par la webcam et fréquence FPS lissée.
+ * Étapes : Vérifier contexte sécurisé (HTTPS/localhost) -> ouvrir flux -> calculer FPS.
  */
 
 import { getSettings } from "./settings.js";
@@ -20,14 +21,14 @@ export class WebCamera {
     this.statusMessage = "Non initialisé";
     this.errorReason = null;
 
-    // Measurement & FPS
+    // Mesure et calcul du FPS
     this.lastFrameTime = performance.now();
     this.fps = 0.0;
     this.fpsHistory = [];
   }
 
   /**
-   * Check if current origin supports getUserMedia (secure context: https or localhost).
+   * Vérifie si l'origine courante autorise getUserMedia (HTTPS ou localhost).
    */
   isSecureContext() {
     if (typeof window === "undefined") return false;
@@ -38,7 +39,7 @@ export class WebCamera {
   }
 
   /**
-   * Request webcam stream with graceful fallback to MOUSE mode.
+   * Demande le flux webcam avec repli automatique sur le mode SOURIS en cas d'échec.
    * @param {number} [targetWidth=640]
    * @param {number} [targetHeight=480]
    * @returns {Promise<{success: boolean, mode: string, message: string}>}
@@ -99,7 +100,7 @@ export class WebCamera {
   }
 
   /**
-   * Stop webcam tracks cleanly.
+   * Arrête proprement les pistes vidéo de la webcam.
    */
   stop() {
     if (this.stream) {
@@ -111,7 +112,7 @@ export class WebCamera {
   }
 
   /**
-   * Update and return video acquisition FPS.
+   * Met à jour et retourne le FPS lissé sur une fenêtre glissante de 15 frames.
    */
   updateFps() {
     const now = performance.now();

@@ -33,10 +33,58 @@ export function normalizeRecognizedText(text: string): string {
 const WAKE_PHRASE_REGEX =
   /\b(?:hey|hi|hay|he|eh|ok)\s+(?:mad?jid[e]?|magid[e]?|magic|magique|majeed|mahjid|madrid|masjid|my\s*jig|ma\s*jig)\b/i;
 
-export function matchesWakePhrase(text: string): boolean {
+function editDistance1(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let diffs = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      diffs++;
+      if (diffs > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) diffs++;
+  return diffs <= 1;
+}
+
+export function matchesWakePhrase(text: string, customWakePhrase = "Hey Madjid"): boolean {
   const normalized = normalizeRecognizedText(text);
   if (!normalized) return false;
-  return WAKE_PHRASE_REGEX.test(normalized);
+  const target = normalizeRecognizedText(customWakePhrase);
+  if (!target || target === "hey madjid") {
+    return WAKE_PHRASE_REGEX.test(normalized);
+  }
+  if (normalized.includes(target)) return true;
+
+  // Fuzzy word-sequence match (1-char tolerance for words >= 4 chars)
+  const heardWords = normalized.split(" ");
+  const targetWords = target.split(" ");
+  if (heardWords.length < targetWords.length) return false;
+  for (let start = 0; start <= heardWords.length - targetWords.length; start++) {
+    let allMatch = true;
+    for (let k = 0; k < targetWords.length; k++) {
+      const tw = targetWords[k];
+      const hw = heardWords[start + k];
+      const ok = tw.length >= 4 ? editDistance1(hw, tw) : hw === tw;
+      if (!ok) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return true;
+  }
+  return false;
 }
 
 export interface WakeWordEngineCallbacks {
@@ -60,6 +108,7 @@ export class WebSpeechWakeWordEngine {
   private speaking = false;
   private permissionChecked = false;
   private lang: WakeRecognitionLang = "en-US";
+  private wakePhrase = "Hey Madjid";
   private lastDetectionAt = 0;
   private startSeq = 0;
   private restartTimer: number | null = null;
@@ -75,6 +124,21 @@ export class WebSpeechWakeWordEngine {
 
   isPaused(): boolean {
     return this.paused;
+  }
+
+  setWakePhrase(phrase: string): void {
+    this.wakePhrase = phrase.trim() || "Hey Madjid";
+    if (this.running && !this.speaking) {
+      if (this.paused) {
+        this.paused = false;
+        this.spawnRecognition();
+        return;
+      }
+      this.callbacks.onStateChange(
+        "listening",
+        `À l'écoute de « ${this.wakePhrase} » (${this.lang}) — service vocal du navigateur`
+      );
+    }
   }
 
   private clearRestartTimer(): void {
@@ -174,7 +238,7 @@ export class WebSpeechWakeWordEngine {
       if (this.running && !this.paused && !this.speaking) {
         this.callbacks.onStateChange(
           "listening",
-          `À l'écoute de « Hey Madjid » (${this.lang}) — service vocal du navigateur`
+          `À l'écoute de « ${this.wakePhrase} » (${this.lang}) — service vocal du navigateur`
         );
       }
     };
@@ -189,7 +253,7 @@ export class WebSpeechWakeWordEngine {
         if (i === 0 && transcript) {
           this.callbacks.onHeardText?.(transcript);
         }
-        if (matchesWakePhrase(transcript)) {
+        if (matchesWakePhrase(transcript, this.wakePhrase)) {
           const now = Date.now();
           if (now - this.lastDetectionAt < WAKE_COOLDOWN_MS) return;
           this.lastDetectionAt = now;
@@ -197,7 +261,7 @@ export class WebSpeechWakeWordEngine {
           // Pause recognition temporarily while assistant opens and speaks
           this.paused = true;
           this.teardownRecognition();
-          this.callbacks.onStateChange("wake_detected", "« Hey Madjid » détecté !");
+          this.callbacks.onStateChange("wake_detected", `« ${this.wakePhrase} » détecté !`);
           this.callbacks.onWakeDetected();
           return;
         }
@@ -253,6 +317,7 @@ export class WebSpeechWakeWordEngine {
     this.stop();
     const seq = ++this.startSeq;
     this.lang = settings.recognitionLang;
+    this.wakePhrase = settings.wakePhrase?.trim() || "Hey Madjid";
 
     if (!settings.wakeWordEnabled) {
       this.paused = true;

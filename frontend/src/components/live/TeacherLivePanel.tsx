@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { Check, CheckCircle2, Hand, MessageCircleQuestion, Pin, Radio, Undo2, Users, Video, VideoOff, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Eye, EyeOff, Hand, MessageCircleQuestion, Pin, Radio, RotateCcw, Sparkles, Undo2, Users, Video, VideoOff, X } from "lucide-react";
 import { FloatingWindow } from "@/components/magicboard/FloatingWindow";
 import { Button, StatusBadge, Tabs } from "@/components/ui/DesignSystem";
 import { liveTeacher, TeacherLiveState } from "@/services/liveClass";
@@ -24,7 +24,21 @@ export const TeacherLivePanel: React.FC<{
   onClose: () => void;
   onToast: (msg: string) => void;
   onPinQuestion: (text: string, name: string) => void;
-}> = ({ onClose, onToast, onPinQuestion }) => {
+  onOpenQuiz?: () => void;
+  pulseBadgeVisible?: boolean;
+  onTogglePulseBadge?: () => void;
+  resetPulseOnPage?: boolean;
+  onToggleResetPulseOnPage?: (v: boolean) => void;
+}> = ({
+  onClose,
+  onToast,
+  onPinQuestion,
+  onOpenQuiz,
+  pulseBadgeVisible = true,
+  onTogglePulseBadge,
+  resetPulseOnPage = false,
+  onToggleResetPulseOnPage,
+}) => {
   const live = useTeacherLive();
   const [tab, setTab] = useState<"requests" | "questions" | "students">("requests");
   const [ipIdx, setIpIdx] = useState(0);
@@ -146,6 +160,73 @@ export const TeacherLivePanel: React.FC<{
               <video ref={previewRef} autoPlay muted playsInline className="w-full rounded-xl bg-black aspect-video object-cover" />
             )}
           </div>
+
+          {/* 1. Compris / pas compris + 2. Quiz éclair */}
+          {(() => {
+            const { ok, half, lost, total } = live.pulseStats;
+            const okPct = total > 0 ? Math.round((ok / total) * 100) : 0;
+            const halfPct = total > 0 ? Math.round((half / total) * 100) : 0;
+            const lostPct = total > 0 ? Math.round((lost / total) * 100) : 0;
+            const highLost = total > 0 && lost / total > 0.3;
+            return (
+              <div className="rounded-xl border border-[var(--sc-border)] bg-[var(--sc-bg)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[var(--sc-text)]">
+                    {total > 0 ? `${okPct} % compris (${total} vote${total > 1 ? "s" : ""})` : "Compris / pas compris (0 vote)"}
+                  </span>
+                  {highLost && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 px-2 py-0.5 text-[11px] font-bold">
+                      <AlertTriangle className="w-3 h-3" /> {lostPct} % perdus
+                    </span>
+                  )}
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden flex">
+                  {total > 0 && (
+                    <>
+                      <div className="bg-emerald-500 h-full transition-all" style={{ width: `${okPct}%` }} />
+                      <div className="bg-amber-400 h-full transition-all" style={{ width: `${halfPct}%` }} />
+                      <div className="bg-rose-500 h-full transition-all" style={{ width: `${lostPct}%` }} />
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--sc-text-secondary)]">
+                  <span>Compris: {ok} · Moitié: {half} · Perdu: {lost}</span>
+                  <div className="flex items-center gap-1">
+                    {onTogglePulseBadge && (
+                      <button
+                        type="button"
+                        onClick={onTogglePulseBadge}
+                        title={pulseBadgeVisible ? "Masquer la pastille tableau" : "Afficher la pastille tableau"}
+                        className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        {pulseBadgeVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                    <Button size="sm" variant="ghost" onClick={() => liveTeacher.resetPulse()}>
+                      <RotateCcw className="w-3 h-3" /> Réinitialiser
+                    </Button>
+                  </div>
+                </div>
+                {onToggleResetPulseOnPage && (
+                  <label className="flex items-center gap-2 text-[11px] text-[var(--sc-text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resetPulseOnPage}
+                      onChange={(e) => onToggleResetPulseOnPage(e.target.checked)}
+                    />
+                    Réinitialiser à chaque changement de page
+                  </label>
+                )}
+              </div>
+            );
+          })()}
+
+          {onOpenQuiz && (
+            <Button variant="primary" className="w-full" onClick={onOpenQuiz}>
+              <Sparkles className="w-4 h-4" />
+              {live.quiz ? "Quiz éclair en cours…" : "Quiz éclair"}
+            </Button>
+          )}
 
           <Tabs
             tabs={[

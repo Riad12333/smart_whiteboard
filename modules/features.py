@@ -1,13 +1,8 @@
 """
-Free functionalities module (Step 9).
-Implements the 3 mandatory free features:
-  1. Image display & interactive Zoom/Pan (Zoom in, Zoom out, 100% Reset)
-  2. Coherent teaching sequence (Mini-lesson on Computer Vision with 3 pages & annotations)
-  3. System usability, global reset & status dashboard
-Part of the Smart Interactive Whiteboard project (USTHB 2026-2027).
-
-NOTE: Image cropping, coordinate scaling, and zoom transforms are computed
-using pure NumPy slicing and array interpolation.
+Rôle : Fonctionnalités libres (affichage d'image avec zoom/pan, mini-leçon et reset global).
+Entrée : Image disque, coordonnées pointeur (u, v) et canevas BGR NumPy.
+Sortie : Vue zoomée/recadrée, pages de leçon annotables et réinitialisation système.
+Étapes : Chargement/recadrage ROI -> affichage leçon/annotations -> réinitialisation globale.
 """
 
 import os
@@ -31,10 +26,7 @@ from modules.drawing import DrawingEngine
 # ==============================================================================
 
 class ImageZoomViewer:
-    """
-    Handles interactive loading, viewport rendering, and zooming (In/Out/Reset)
-    for educational images on the whiteboard canvas.
-    """
+    """Gère le chargement, le recadrage ROI et le zoom/panoramique d'images pédagogiques."""
 
     def __init__(
         self,
@@ -55,11 +47,11 @@ class ImageZoomViewer:
         self.max_zoom: float = settings.ZOOM_MAX
         self.zoom_step: float = settings.ZOOM_STEP
 
-        # Load image from disk or generate fallback
+        # Charge l'image depuis le disque ou génère un schéma de secours
         self.raw_image = self._load_image(self.image_path)
         self.img_h, self.img_w = self.raw_image.shape[:2]
 
-        # Normalized pan center within raw image (0.5, 0.5 = center)
+        # Centre normalisé du panoramique dans l'image brute (0.5, 0.5 = centre)
         self.pan_cx: float = 0.5
         self.pan_cy: float = 0.5
 
@@ -68,29 +60,29 @@ class ImageZoomViewer:
             img = cv2.imread(path)
             if img is not None:
                 return img
-        # Fallback synthetic diagram
+        # Image de secours synthétique
         img = np.full((600, 800, 3), 245, dtype=np.uint8)
         cv2.putText(img, "USTHB Computer Vision", (150, 280), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 200), 3)
         return img
 
     def zoom_in(self) -> float:
-        """Increase zoom factor."""
+        """Augmente le facteur de zoom."""
         self.zoom_factor = min(self.max_zoom, round(self.zoom_factor + self.zoom_step, 2))
         return self.zoom_factor
 
     def zoom_out(self) -> float:
-        """Decrease zoom factor."""
+        """Diminue le facteur de zoom."""
         self.zoom_factor = max(self.min_zoom, round(self.zoom_factor - self.zoom_step, 2))
         return self.zoom_factor
 
     def reset_view(self) -> None:
-        """Restore initial 100% zoom and centered pan."""
+        """Restaure le zoom à 100 % et recentre la vue."""
         self.zoom_factor = 1.0
         self.pan_cx = 0.5
         self.pan_cy = 0.5
 
     def set_pan_from_pointer(self, u: float, v: float) -> None:
-        """Focus zoom center on pointer position within viewport."""
+        """Centre le zoom sur la position du pointeur dans la fenêtre d'affichage."""
         if (self.viewport_x <= u <= self.viewport_x + self.viewport_w) and (
             self.viewport_y <= v <= self.viewport_y + self.viewport_h
         ):
@@ -100,7 +92,7 @@ class ImageZoomViewer:
             self.pan_cy = float(np.clip(rel_y, 0.1, 0.9))
 
     def render(self, canvas: np.ndarray) -> None:
-        """Crop and scale the active image ROI and paste into canvas viewport."""
+        """Recadre la ROI active selon le facteur de zoom et l'affiche dans le canevas."""
         crop_w = int(self.img_w / self.zoom_factor)
         crop_h = int(self.img_h / self.zoom_factor)
 
@@ -112,7 +104,7 @@ class ImageZoomViewer:
         x2 = min(self.img_w, x1 + crop_w)
         y2 = min(self.img_h, y1 + crop_h)
 
-        # Re-adjust start if reached boundary
+        # Recalage si le recadrage atteint un bord de l'image
         if x2 - x1 < crop_w and x1 > 0:
             x1 = max(0, x2 - crop_w)
         if y2 - y1 < crop_h and y1 > 0:
@@ -150,16 +142,11 @@ class ImageZoomViewer:
 
 
 # ==============================================================================
-# 2. Coherent Teaching Lesson Sequence (USTHB Computer Vision)
+# 2. Séquence pédagogique (Mini-leçon Vision par Ordinateur)
 # ==============================================================================
 
 class LessonViewer:
-    """
-    Presents a coherent academic lesson structure:
-      Page 1: Introduction (Color spaces, ITU-R BT.601, skin chrominance)
-      Page 2: Mathematical Morphology (Erosion, Dilation, Opening, CCL)
-      Page 3: Interactive Exercise & Annotation Workspace
-    """
+    """Affiche une mini-leçon en 3 pages (couleurs, morphologie/CCL, exercice annotable)."""
 
     def __init__(self, width: int = settings.BOARD_WIDTH, height: int = settings.BOARD_HEIGHT):
         self.width = width
@@ -191,8 +178,8 @@ class LessonViewer:
         return self.is_annotation_active
 
     def render(self, canvas: np.ndarray) -> None:
-        """Render the lesson page contents and overlay drawing annotations."""
-        # 1. Clean background panel
+        """Affiche la page de leçon active et superpose les annotations."""
+        # Fond du panneau de leçon
         cv2.rectangle(canvas, (60, 95), (self.width - 60, self.height - 95), (250, 250, 250), -1)
         cv2.rectangle(canvas, (60, 95), (self.width - 60, self.height - 95), settings.COLOR_LIGHT_GRAY, 2)
 
@@ -244,17 +231,17 @@ class LessonViewer:
 
             cv2.putText(canvas, "Exercice: Reliez les blocs et annotez les transformations avec votre index !", (95, 430), font, 0.62, (0, 100, 200), 2)
 
-        # Blend user annotations on top of the lesson page
+        # Superposition des annotations utilisateur sur la page de leçon
         annot_mask = np.any(self.annotation_engine.canvas != self.annotation_engine.bg_color, axis=-1)
         canvas[annot_mask] = self.annotation_engine.canvas[annot_mask]
 
 
 # ==============================================================================
-# 3. Global System Manager (Usability, Reset & Diagnostics)
+# 3. Gestionnaire système global (Réinitialisation)
 # ==============================================================================
 
 class SystemManager:
-    """Manages global application reset, diagnostics, and component lifecycle."""
+    """Gère la réinitialisation globale des dessins, du zoom et de la leçon."""
 
     def __init__(self, zoom_viewer: ImageZoomViewer, lesson_viewer: LessonViewer, drawing_engine: DrawingEngine):
         self.zoom_viewer = zoom_viewer
@@ -262,7 +249,7 @@ class SystemManager:
         self.drawing_engine = drawing_engine
 
     def reset_all(self) -> None:
-        """Global system reset: wipes drawings, resets lesson, and restores zoom to 100%."""
+        """Réinitialise tout : efface les dessins, remet la leçon à la page 1 et le zoom à 100 %."""
         self.drawing_engine.clear()
         self.zoom_viewer.reset_view()
         self.lesson_viewer.reset_lesson()

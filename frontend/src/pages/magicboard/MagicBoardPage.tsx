@@ -78,7 +78,6 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { RadialMenu, RadialPanelId } from "@/components/magicboard/RadialMenu";
-import { VISION_SAFE_PALETTE } from "@vision/drawing.js";
 import { viewportToCanvas } from "@vision/interaction.js";
 import {
   Button,
@@ -90,7 +89,7 @@ import {
   Tabs,
   Toast,
 } from "@/components/ui/DesignSystem";
-import { PdfViewerPanel } from "@/components/documents/PdfViewerPanel";
+import { LiveDocPreview, PdfViewerPanel } from "@/components/documents/PdfViewerPanel";
 import { SpotlightOverlay } from "@/components/whiteboard/SpotlightOverlay";
 import {
   CanvasObject,
@@ -133,6 +132,8 @@ import { VoiceStatusIndicator } from "@/components/ai/VoiceStatusIndicator";
 import { estimateNoteHeight, formatMarkdownForBoardNote } from "@/utils/aiStructured";
 import { TeacherLivePanel, useTeacherLive } from "@/components/live/TeacherLivePanel";
 import { LiveInbox } from "@/components/live/LiveInbox";
+import { PulseFloatingBadge } from "@/components/live/PulseFloatingBadge";
+import { QuickQuizModal } from "@/components/live/QuickQuizModal";
 import { liveTeacher } from "@/services/liveClass";
 
 function rgbToHex([r, g, b]: [number, number, number]): string {
@@ -172,6 +173,13 @@ const readableCanvasTextFill = (fill: string, darkMode: boolean) => {
     .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
     .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
   return luminance < 0.28 ? "#F8FAFC" : fill;
+};
+
+const VISION_SAFE_PALETTE: Record<"BLACK" | "BLUE" | "RED" | "PURPLE", [number, number, number]> = {
+  BLACK: [30, 30, 30],     // #1e1e1e
+  BLUE: [25, 113, 194],    // #1971c2
+  RED: [224, 49, 49],      // #e03131
+  PURPLE: [103, 65, 217],  // #6741d9
 };
 
 const PEN_COLORS = [
@@ -441,6 +449,10 @@ export const MagicBoardPage: React.FC = () => {
     "#10b981",
   ]);
   const [presIdle, setPresIdle] = useState(false);
+  const [openQuickQuiz, setOpenQuickQuiz] = useState(false);
+  const [pulseBadgeVisible, setPulseBadgeVisible] = useState(true);
+  const [resetPulseOnPage, setResetPulseOnPage] = useState(false);
+  const [liveDocPreview, setLiveDocPreview] = useState<LiveDocPreview | null>(null);
   const [wakeGreetingTick, setWakeGreetingTick] = useState(0);
   const [openSettingsTick, setOpenSettingsTick] = useState(0);
   const [wakeCommand, setWakeCommand] = useState<{
@@ -486,11 +498,7 @@ export const MagicBoardPage: React.FC = () => {
 
   const currentPage = pages[pageIdx] ?? pages[0];
 
-  // Live class: join as teacher as soon as the board opens, so students see the
-  // board and the teacher sees their questions without clicking "Démarrer".
-  useEffect(() => {
-    liveTeacher.start();
-  }, []);
+  // Live class starts only when the teacher clicks "Démarrer la classe en direct".
 
   // Live class: stream the current page and the teacher's viewport to students.
   useEffect(() => {
@@ -499,8 +507,16 @@ export const MagicBoardPage: React.FC = () => {
       pageIdx,
       pageCount: pages.length,
       view: { width: stageSize.width, height: stageSize.height, scale: stageScale, x: stagePos.x, y: stagePos.y },
+      docPreview: splitView ? liveDocPreview : null,
     });
-  }, [currentPage, pageIdx, pages.length, stageSize, stageScale, stagePos, live.status]);
+  }, [currentPage, pageIdx, pages.length, stageSize, stageScale, stagePos, live.status, splitView, liveDocPreview]);
+
+  // Reset student comprehension pulse when switching pages (if enabled)
+  useEffect(() => {
+    if (resetPulseOnPage && live.status === "open") {
+      liveTeacher.resetPulse();
+    }
+  }, [pageIdx, resetPulseOnPage, live.status]);
 
   // Live class: strokes drawn by a student who was granted permission.
   const pageIdxRef = useRef(pageIdx);
@@ -1835,6 +1851,7 @@ export const MagicBoardPage: React.FC = () => {
               <VoiceStatusIndicator
                 wakeState={globalVoice.wakeState}
                 wakeDetail={globalVoice.wakeDetail}
+                wakePhrase={globalVoice.settings.wakePhrase}
                 voiceOutputEnabled={globalVoice.settings.voiceOutputEnabled}
                 onTogglePause={() => void globalVoice.togglePauseWake()}
                 onToggleMute={globalVoice.toggleMuteOutput}
@@ -2302,6 +2319,7 @@ export const MagicBoardPage: React.FC = () => {
                   doc={activeDoc}
                   onExtractImageToCanvas={insertImageToCanvas}
                   onPageTextExtracted={setPdfPageText}
+                  onPagePreviewChange={setLiveDocPreview}
                   focusMode={pdfFocusMode}
                   onFocusModeChange={setPdfFocusMode}
                 />
@@ -2927,7 +2945,15 @@ export const MagicBoardPage: React.FC = () => {
             <>
               {/* PageChip (bottom-left) — hidden while the PDF is enlarged */}
               {!pdfFocusMode && (
-                <div className="ml-surface fixed bottom-4 left-4 z-30 flex items-center gap-1.5 rounded-[22px] px-2.5 py-1.5">
+                <div
+                  className={`ml-surface fixed bottom-4 z-30 flex items-center gap-0.5 rounded-[18px] px-2 py-1 transition-all duration-200 ${
+                    leftDockHidden
+                      ? "left-4"
+                      : dockCollapsed
+                        ? "left-[88px]"
+                        : "left-[104px]"
+                  }`}
+                >
                   <button
                     type="button"
                     data-hand-target=""
@@ -2939,11 +2965,11 @@ export const MagicBoardPage: React.FC = () => {
                     }}
                     disabled={pageIdx === 0}
                     aria-label="Page précédente"
-                    className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+                    className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
                   >
-                    <ChevronLeft className="h-4 w-4" />
+                    <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
-                  <span className="px-1 text-xs font-bold tabular-nums text-[var(--ml-text)]">
+                  <span className="px-1 text-[11px] font-bold tabular-nums text-[var(--ml-text)]">
                     {pageIdx + 1} / {pages.length}
                   </span>
                   <button
@@ -2957,9 +2983,9 @@ export const MagicBoardPage: React.FC = () => {
                     }}
                     disabled={pageIdx === pages.length - 1}
                     aria-label="Page suivante"
-                    className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
+                    className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-text)] transition hover:bg-[var(--ml-border)]/40 disabled:opacity-35"
                   >
-                    <ChevronRight className="h-4 w-4" />
+                    <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
@@ -2983,9 +3009,9 @@ export const MagicBoardPage: React.FC = () => {
                     }}
                     aria-label="Nouvelle page"
                     title="Nouvelle page"
-                    className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-primary)] transition hover:bg-[var(--ml-border)]/40"
+                    className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full text-[var(--ml-primary)] transition hover:bg-[var(--ml-border)]/40"
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
@@ -2994,9 +3020,9 @@ export const MagicBoardPage: React.FC = () => {
                     onClick={() => setDeletePageConfirm(true)}
                     aria-label="Supprimer la page actuelle"
                     title="Supprimer la page actuelle"
-                    className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-full text-red-500 transition hover:bg-red-500/10"
+                    className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full text-red-500 transition hover:bg-red-500/10"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
@@ -3368,6 +3394,11 @@ export const MagicBoardPage: React.FC = () => {
                 <TeacherLivePanel
                   onClose={() => setOpenLive(false)}
                   onToast={showToast}
+                  onOpenQuiz={() => setOpenQuickQuiz(true)}
+                  pulseBadgeVisible={pulseBadgeVisible}
+                  onTogglePulseBadge={() => setPulseBadgeVisible((v) => !v)}
+                  resetPulseOnPage={resetPulseOnPage}
+                  onToggleResetPulseOnPage={setResetPulseOnPage}
                   onPinQuestion={(text, name) => {
                     commitObjects([
                       ...currentPage.objects,
@@ -3640,7 +3671,51 @@ export const MagicBoardPage: React.FC = () => {
         }}
       />
 
-      <LiveInbox />
+      <PulseFloatingBadge visible={pulseBadgeVisible} onHide={() => setPulseBadgeVisible(false)} />
+      <QuickQuizModal
+        open={openQuickQuiz}
+        pageText={[
+          currentPage.title,
+          ...currentPage.objects.map((o) => ("text" in o && typeof o.text === "string" ? o.text : "")),
+        ]
+          .filter(Boolean)
+          .join("\n")}
+        onClose={() => setOpenQuickQuiz(false)}
+        onInsertToBoard={(text) => {
+          commitObjects([
+            ...currentPage.objects,
+            {
+              id: `quiz-res-${Date.now()}`,
+              kind: "sticky",
+              x: 160,
+              y: 140,
+              width: 380,
+              height: estimateNoteHeight(text, 220),
+              text,
+              bgColor: "#FEF3C7",
+            },
+          ]);
+          showToast("Résultat du quiz ajouté au tableau");
+        }}
+      />
+      <LiveInbox
+        onInsertToBoard={(text) => {
+          commitObjects([
+            ...currentPage.objects,
+            {
+              id: `theme-exp-${Date.now()}`,
+              kind: "sticky",
+              x: 160,
+              y: 140,
+              width: 360,
+              height: estimateNoteHeight(text, 180),
+              text,
+              bgColor: "#DCFCE7",
+            },
+          ]);
+          showToast("Explication ajoutée au tableau");
+        }}
+      />
       <Toast message={toast} />
     </div>
   );

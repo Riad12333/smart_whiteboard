@@ -46,6 +46,7 @@ const STATE_META: Record<
 export const VoiceStatusIndicator: React.FC<{
   wakeState: WakeWordState;
   wakeDetail?: string | null;
+  wakePhrase?: string;
   voiceOutputEnabled: boolean;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -53,12 +54,20 @@ export const VoiceStatusIndicator: React.FC<{
 }> = ({
   wakeState,
   wakeDetail,
+  wakePhrase = "Hey Madjid",
   voiceOutputEnabled,
   onTogglePause,
   onToggleMute,
   onOpenSettings,
 }) => {
-  const meta = STATE_META[wakeState];
+  const baseMeta = STATE_META[wakeState];
+  const label =
+    wakeState === "listening"
+      ? `${wakePhrase} actif`
+      : wakeState === "wake_detected"
+      ? `${wakePhrase} activé !`
+      : baseMeta.label;
+  const meta = { ...baseMeta, label };
   const isListening = wakeState === "listening" || wakeState === "wake_detected";
   const canToggle = wakeState === "listening" || wakeState === "paused";
 

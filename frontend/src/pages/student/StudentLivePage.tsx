@@ -21,6 +21,9 @@ import {
   LiveConnection,
   LiveMessage,
   LiveQuestion,
+  LiveQuizResults,
+  LiveQuizState,
+  PulseValue,
 } from "@/services/liveClass";
 
 // Student live view: follow the teacher's board and camera, ask questions,
@@ -111,6 +114,13 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
   const [handRaised, setHandRaised] = useState(false);
   const [canDraw, setCanDraw] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
+  const [myPulse, setMyPulse] = useState<PulseValue | null>(null);
+  const [quiz, setQuiz] = useState<LiveQuizState | null>(null);
+  const [selectedChoices, setSelectedChoices] = useState<number[]>([]);
+  const [submittedChoices, setSubmittedChoices] = useState<number[] | null>(null);
+  const [quizResults, setQuizResults] = useState<LiveQuizResults | null>(null);
+  const [quizDismissedId, setQuizDismissedId] = useState<string | null>(null);
+  const [quizNowMs, setQuizNowMs] = useState(Date.now());
   const [toast, setToast] = useState<string | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
 
@@ -173,6 +183,36 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
           setAssets(msg.assets ?? {});
           setQuestions(msg.questions ?? []);
           setCameraOn(Boolean(msg.cameraOn));
+          setMyPulse(msg.myPulse ?? null);
+          setQuiz(msg.quiz ?? null);
+          setQuizResults(msg.quizResults ?? null);
+          if (msg.myQuizChoices) setSubmittedChoices(msg.myQuizChoices);
+          else if (msg.quiz) setSelectedChoices(msg.quiz.questions.map(() => -1));
+          break;
+        case "my_pulse":
+          setMyPulse(msg.value ?? null);
+          break;
+        case "quiz_start":
+          setQuiz(msg.quiz ?? null);
+          setSelectedChoices((msg.quiz?.questions ?? []).map(() => -1));
+          setSubmittedChoices(null);
+          setQuizResults(null);
+          setQuizDismissedId(null);
+          break;
+        case "quiz_answer_ack":
+          setSubmittedChoices(Array.isArray(msg.choices) ? msg.choices : null);
+          break;
+        case "quiz_reveal":
+          setQuiz(msg.quiz ?? null);
+          setQuizResults(msg.results ?? null);
+          setQuizDismissedId(null);
+          break;
+        case "quiz_clear":
+          setQuiz(null);
+          setSelectedChoices([]);
+          setSubmittedChoices(null);
+          setQuizResults(null);
+          setQuizDismissedId(null);
           break;
         case "teacher":
           setTeacherOnline(Boolean(msg.online));
@@ -184,7 +224,13 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
           break;
         case "board":
           if (msg.assets) setAssets((prev) => ({ ...prev, ...msg.assets }));
-          setBoard({ page: msg.page, pageIdx: msg.pageIdx, pageCount: msg.pageCount, view: msg.view });
+          setBoard({
+            page: msg.page,
+            pageIdx: msg.pageIdx,
+            pageCount: msg.pageCount,
+            view: msg.view,
+            docPreview: msg.docPreview ?? null,
+          });
           setPending([]);
           break;
         case "you":
@@ -229,6 +275,13 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = remoteStream;
   }, [remoteStream, cameraOn]);
+
+  // Countdown timer for active quick quiz
+  useEffect(() => {
+    if (!quiz || quiz.revealed) return;
+    const id = window.setInterval(() => setQuizNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [quiz]);
 
   /* ----- Questions ----- */
   const [questionText, setQuestionText] = useState("");
@@ -329,6 +382,25 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
       </header>
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3">
+        {/* Document partagé (si le prof a un PDF ouvert en mode double) */}
+        {board?.docPreview && (assets[board.docPreview.id] || board.docPreview.src) && (
+          <section className="lg:w-[42%] flex flex-col rounded-2xl overflow-hidden bg-[#132644] border border-white/10">
+            <div className="flex items-center justify-between px-3 py-2 text-xs border-b border-white/10">
+              <span className="font-semibold truncate">{board.docPreview.title}</span>
+              <span className="text-slate-300 shrink-0">
+                Page {board.docPreview.pageNum}/{board.docPreview.numPages}
+              </span>
+            </div>
+            <div className="flex-1 min-h-[220px] max-h-[45vh] lg:max-h-none overflow-auto bg-slate-900 flex items-start justify-center p-2">
+              <img
+                src={assets[board.docPreview.id] || board.docPreview.src}
+                alt={`${board.docPreview.title} page ${board.docPreview.pageNum}`}
+                className="max-w-full h-auto rounded-lg shadow"
+              />
+            </div>
+          </section>
+        )}
+
         {/* Board */}
         <section className="relative flex-1 min-h-[55vh] lg:min-h-0 rounded-2xl overflow-hidden bg-white">
           <div ref={wrapRef} className="absolute inset-0" style={{ touchAction: canDraw ? "none" : "auto" }}>
@@ -468,6 +540,200 @@ const LiveClassroom: React.FC<{ name: string }> = ({ name }) => {
           </div>
         </aside>
       </div>
+
+      {/* 1. Compris / pas compris (gros boutons tactiles >= 56px en bas) */}
+      <footer className="px-3 pb-3 pt-1 border-t border-white/10 bg-[#0B192E]">
+        {!live && (
+          <p className="text-center text-xs text-amber-300 mb-2">Reconnexion…</p>
+        )}
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              {
+                val: "lost" as const,
+                label: "Je suis perdu",
+                activeClass: "bg-rose-600 border-rose-300 text-white",
+                idleClass: "bg-rose-500/15 border-rose-400/30 text-rose-100",
+              },
+              {
+                val: "half" as const,
+                label: "À moitié",
+                activeClass: "bg-amber-500 border-amber-200 text-slate-950",
+                idleClass: "bg-amber-500/15 border-amber-400/30 text-amber-100",
+              },
+              {
+                val: "ok" as const,
+                label: "Compris",
+                activeClass: "bg-emerald-600 border-emerald-300 text-white",
+                idleClass: "bg-emerald-500/15 border-emerald-400/30 text-emerald-100",
+              },
+            ] as const
+          ).map((item) => {
+            const active = myPulse === item.val;
+            return (
+              <button
+                key={item.val}
+                type="button"
+                disabled={!live || !teacherOnline}
+                onClick={() => connRef.current?.send({ type: "pulse", value: item.val })}
+                className={`min-h-[56px] px-2 py-2 rounded-2xl border-2 text-sm font-bold leading-tight text-center transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  active ? item.activeClass : item.idleClass
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </footer>
+
+      {/* 2. Quiz éclair plein écran (toutes les questions du quiz) */}
+      {quiz && quizDismissedId !== quiz.id && (() => {
+        const remainingSec = Math.max(0, Math.ceil((quiz.endsAt - quizNowMs) / 1000));
+        const revealed = Boolean(quiz.revealed);
+        const expired = !revealed && remainingSec <= 0;
+        const correctIndices = quiz.correctIndices ?? quizResults?.correctIndices ?? [];
+        const explanations = quiz.explanations ?? quizResults?.explanations ?? [];
+        const allAnswered =
+          selectedChoices.length === quiz.questions.length &&
+          selectedChoices.every((c) => c >= 0 && c < 4);
+        const totalCorrect =
+          revealed && submittedChoices
+            ? quiz.questions.reduce(
+                (acc, _, i) => acc + (submittedChoices[i] === correctIndices[i] ? 1 : 0),
+                0
+              )
+            : 0;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-[#0B192E] text-white flex flex-col p-4 overflow-y-auto">
+            <div className="max-w-lg w-full mx-auto flex-1 flex flex-col gap-4 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 text-sky-200 px-3 py-1 text-xs font-bold">
+                  Quiz éclair · {quiz.questions.length} question{quiz.questions.length > 1 ? "s" : ""}
+                </span>
+                <span className="text-sm font-mono font-bold text-amber-300">
+                  {revealed ? "Résultats" : !live ? "Reconnexion…" : expired ? "Temps écoulé" : `${remainingSec} s`}
+                </span>
+              </div>
+
+              {revealed && (
+                <div className="rounded-2xl border border-emerald-400/50 bg-emerald-500/15 p-3 text-center">
+                  <div className="font-bold text-base">
+                    {submittedChoices
+                      ? `Votre score : ${totalCorrect} / ${quiz.questions.length}`
+                      : "Quiz terminé — Voici la correction"}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-5">
+                {quiz.questions.map((q, qIdx) => {
+                  const chosen = submittedChoices ? submittedChoices[qIdx] : selectedChoices[qIdx] ?? -1;
+                  const corrIdx = correctIndices[qIdx];
+                  const exp = explanations[qIdx];
+                  const qRight = revealed && chosen === corrIdx;
+                  return (
+                    <div key={qIdx} className="rounded-2xl bg-[#132644] border border-white/10 p-4 space-y-3">
+                      <h3 className="text-base font-bold leading-snug">
+                        {qIdx + 1}. {q.question}
+                      </h3>
+                      <div className="space-y-2">
+                        {q.choices.map((choice, cIdx) => {
+                          const selected = chosen === cIdx;
+                          const rightChoice = revealed && corrIdx === cIdx;
+                          const wrongSelected = revealed && selected && !rightChoice;
+                          return (
+                            <button
+                              key={cIdx}
+                              type="button"
+                              disabled={!live || revealed || expired || submittedChoices !== null}
+                              onClick={() =>
+                                setSelectedChoices((prev) => {
+                                  const next = [...prev];
+                                  next[qIdx] = cIdx;
+                                  return next;
+                                })
+                              }
+                              className={`w-full min-h-[56px] rounded-2xl border-2 px-4 py-2.5 text-left text-sm font-semibold flex items-center gap-3 transition cursor-pointer disabled:cursor-not-allowed ${
+                                rightChoice
+                                  ? "bg-emerald-600/30 border-emerald-400 text-white"
+                                  : wrongSelected
+                                  ? "bg-rose-600/30 border-rose-400 text-white"
+                                  : selected
+                                  ? "bg-sky-600/35 border-sky-400 text-white"
+                                  : "bg-[#0B192E] border-white/15 text-white hover:border-white/40"
+                              }`}
+                            >
+                              <span className="w-8 h-8 rounded-xl bg-white/10 flex items-center justify-center font-bold shrink-0">
+                                {String.fromCharCode(65 + cIdx)}
+                              </span>
+                              <span className="flex-1 break-words">{choice}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {revealed && (
+                        <div className={`text-xs font-semibold ${chosen < 0 ? "text-slate-300" : qRight ? "text-emerald-300" : "text-rose-300"}`}>
+                          {chosen < 0 ? "Pas de réponse" : qRight ? "✓ Bonne réponse !" : "✗ Mauvaise réponse"}
+                          {exp ? <p className="text-slate-200 font-normal mt-1">{exp}</p> : null}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!revealed && submittedChoices === null && (
+                <Button
+                  variant="primary"
+                  className="w-full min-h-[56px]"
+                  disabled={!live || expired || !allAnswered}
+                  onClick={() => connRef.current?.send({ type: "quiz_answer", id: quiz.id, choices: selectedChoices })}
+                >
+                  {expired
+                    ? "Temps écoulé — en attente du professeur…"
+                    : allAnswered
+                    ? "Envoyer mes réponses"
+                    : `Répondez à toutes les questions (${selectedChoices.filter((c) => c >= 0).length}/${quiz.questions.length})`}
+                </Button>
+              )}
+
+              {!revealed && submittedChoices !== null && (
+                <p className="text-center text-sm text-sky-200 py-2">
+                  Réponses envoyées ! En attente que le professeur autorise l’affichage des résultats…
+                </p>
+              )}
+
+              {revealed && (
+                <div className="space-y-3">
+                  {quizResults?.leaderboard && quizResults.leaderboard.length > 0 && (
+                    <div className="rounded-2xl border border-white/15 bg-[#132644] p-4 space-y-1.5 text-xs">
+                      <div className="font-bold text-amber-300">Top 3</div>
+                      {quizResults.leaderboard.map((e, i) => (
+                        <div key={`${e.name}-${i}`} className="flex justify-between">
+                          <span>
+                            {i + 1}. {e.name}
+                          </span>
+                          <span>{e.correctCount} bonne(s)</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <Button
+                    variant="secondary"
+                    className="w-full min-h-[56px]"
+                    onClick={() => setQuizDismissedId(quiz.id)}
+                  >
+                    Retour au tableau
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       <Toast message={toast} />
     </div>
   );

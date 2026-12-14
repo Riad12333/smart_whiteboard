@@ -1,18 +1,15 @@
 /**
- * Colored Marker Detection Module for Web (Step 4quinquies - Partie 3).
- * Fallback detector using HSV color thresholding on downscaled offscreen canvas:
- *   - Fast RGB -> HSV conversion in pure JavaScript
- *   - Connected component labeling / bounding box isolation
- *   - Centroid calculation and deadzone stabilization
- *   - 100% conforming to docs/PROTOCOL.md
+ * Rôle : Détecteur de repli par marqueur coloré (seuillage HSV sur canevas décimé).
+ * Entrée : Élément <video> et seuils HSV issus de settings.js.
+ * Sortie : Objet pointeur (detected, x, y, raw_x, raw_y, area, box).
+ * Étapes : Décimation canevas -> RGB->HSV -> seuillage -> centroïde -> zone morte.
  */
 
 import { apply_deadzone } from "./core_logic.js";
 import { getSettings } from "./settings.js";
 
 /**
- * Fast RGB (0-255) to HSV conversion.
- * H in [0, 180], S in [0, 255], V in [0, 255] (matching OpenCV standard ranges).
+ * Convertit RGB (0-255) vers HSV au format OpenCV : H dans [0, 180], S et V dans [0, 255].
  */
 export function rgbToHsv(r, g, b) {
   const rf = r / 255.0;
@@ -84,7 +81,7 @@ export class WebMarkerDetector {
       this.canvas.height = dh;
     }
 
-    // Draw downscaled frame
+    // Dessine la frame vidéo sur le canevas réduit pour accélérer le parcours pixel
     this.ctx.drawImage(videoElement, 0, 0, dw, dh);
     const imgData = this.ctx.getImageData(0, 0, dw, dh);
     const data = imgData.data;
@@ -115,14 +112,14 @@ export class WebMarkerDetector {
       }
     }
 
-    // Minimum blob area threshold (scaled)
+    // Aire minimale du blob mise à l'échelle selon le facteur de décimation
     const minBlobPixels = Math.floor(150 / (this.downscale * this.downscale));
 
     if (count < minBlobPixels) {
       return this._makeLost(performance.now() - t0);
     }
 
-    // Centroid in camera original pixels
+    // Centroïde remis à l'échelle de l'image caméra originale
     const rawX = (sumX / count) * this.downscale;
     const rawY = (sumY / count) * this.downscale;
 

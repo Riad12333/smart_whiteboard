@@ -9,6 +9,7 @@ import {
   loadVoiceSettings,
   MADJID_GREETING_TEXT,
   saveVoiceSettings,
+  VOICE_SETTINGS_EVENT,
   VoiceSettings,
   WakeWordState,
 } from "@/services/voice/wakeWordTypes";
@@ -93,6 +94,14 @@ export function useVoiceWakeWord(options: {
       return;
     }
     engineRef.current?.setSpeaking(true);
+    let settled = false;
+    const finishGreeting = () => {
+      if (settled) return;
+      settled = true;
+      setSpeaking(false);
+      engineRef.current?.setSpeaking(false);
+    };
+    const safetyTimer = window.setTimeout(finishGreeting, 8000);
     speakFrench(MADJID_GREETING_TEXT, {
       enabled: true,
       rate: 1.0,
@@ -100,8 +109,8 @@ export function useVoiceWakeWord(options: {
       delayMs: 220,
       onStart: () => setSpeaking(true),
       onEnd: () => {
-        setSpeaking(false);
-        engineRef.current?.setSpeaking(false);
+        window.clearTimeout(safetyTimer);
+        finishGreeting();
       },
     });
   }, []);
@@ -147,12 +156,38 @@ export function useVoiceWakeWord(options: {
       if (!saved.voiceOutputEnabled) {
         stopSpeaking();
       }
+      if ("wakePhrase" in patch && engineRef.current) {
+        engineRef.current.setWakePhrase(saved.wakePhrase);
+      }
       if (autoStart && ("wakeWordEnabled" in patch || "recognitionLang" in patch)) {
         void restartEngine(saved);
       }
     },
     [autoStart, restartEngine, stopSpeaking]
   );
+
+  // Sync voice settings across globalVoice (MagicBoardPage) and localVoice (AiFloatingPanel)
+  useEffect(() => {
+    const onExternalChange = (ev: Event) => {
+      const next = (ev as CustomEvent<VoiceSettings>).detail;
+      if (!next) return;
+      const prev = settingsRef.current;
+      setSettings(next);
+      settingsRef.current = next;
+      if (!next.voiceOutputEnabled) stopSpeaking();
+      if (next.wakePhrase !== prev.wakePhrase && engineRef.current) {
+        engineRef.current.setWakePhrase(next.wakePhrase);
+      }
+      if (
+        autoStart &&
+        (next.wakeWordEnabled !== prev.wakeWordEnabled || next.recognitionLang !== prev.recognitionLang)
+      ) {
+        void restartEngine(next);
+      }
+    };
+    window.addEventListener(VOICE_SETTINGS_EVENT, onExternalChange);
+    return () => window.removeEventListener(VOICE_SETTINGS_EVENT, onExternalChange);
+  }, [autoStart, restartEngine, stopSpeaking]);
 
   const pauseWake = useCallback(async () => {
     engineRef.current?.pause();

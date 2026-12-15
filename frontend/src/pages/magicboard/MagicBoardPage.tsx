@@ -362,6 +362,11 @@ export const MagicBoardPage: React.FC = () => {
   const remoteActionStateRef = useRef<"idle" | "armed" | "drawing">("idle");
   const handLessonControlActiveRef = useRef(false);
   const prevPinchRef = useRef(false);
+  // true only while a stroke STARTED by the current hand pinch is being drawn:
+  // a pinch that started on a button must never extend an older stroke.
+  const handStrokeRef = useRef(false);
+  // Last hand point added to the current stroke (canvas pixels), for the step / jump filter.
+  const lastHandPointRef = useRef<{ x: number; y: number } | null>(null);
   const vGestureStartRef = useRef<number | null>(null);
   const vGestureTriggeredRef = useRef(false);
 
@@ -985,6 +990,26 @@ export const MagicBoardPage: React.FC = () => {
 
   // VisionBridge integration (Pinch mode, Remote mode, Spotlight)
   useEffect(() => {
+    /**
+     * Add a hand point to the current stroke with two filters (settings > interaction):
+     *  - min step: skip the point if the hand did not move (the board refreshes at 60 Hz but
+     *    the camera gives fewer new positions; repeated points made sharp corners in the curve);
+     *  - max jump: a jump larger than this between two points is a tracking glitch (hand lost
+     *    then found again, pointer passing over a button): start a new stroke there instead
+     *    of drawing a long straight line.
+     */
+    const addHandPoint = (u: number, v: number, wx: number, wy: number) => {
+      const ia = visionBridge.getSettingsReadOnly().interaction ?? {};
+      const minStep = Number(ia.draw_min_step_px ?? 2);
+      const maxJump = Number(ia.draw_max_jump_px ?? 80);
+      const last = lastHandPointRef.current;
+      const d = last ? Math.hypot(u - last.x, v - last.y) : Infinity;
+      if (last && d < minStep) return;
+      if (!last || d > maxJump) beginStrokeAt(wx, wy);
+      else extendStrokeAt(wx, wy);
+      lastHandPointRef.current = { x: u, y: v };
+    };
+
     const unsubSnap = visionBridge.subscribe((snap) => {
       setVision(snap);
       const overLessonStudio =
@@ -1119,7 +1144,7 @@ export const MagicBoardPage: React.FC = () => {
                 tool === "highlighter" ||
                 tool === "eraser"
               ) {
-                extendStrokeAt(world.x, world.y);
+                addHandPoint(pos.u, pos.v, world.x, world.y);
               } else if (tool === "pan" && remotePanLastRef.current) {
                 const dx = pos.u - remotePanLastRef.current.x;
                 const dy = pos.v - remotePanLastRef.current.y;
@@ -1140,6 +1165,8 @@ export const MagicBoardPage: React.FC = () => {
             // every pinch started a pen stroke, making shapes and Move unusable.
             if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
               beginStrokeAt(world.x, world.y);
+              handStrokeRef.current = true;
+              lastHandPointRef.current = { x: pos.u, y: pos.v };
             } else if (tool === "pan") {
               handPanLastRef.current = { x: pos.u, y: pos.v };
             } else if (["rect", "circle", "triangle", "line", "arrow"].includes(tool)) {
@@ -1186,8 +1213,11 @@ export const MagicBoardPage: React.FC = () => {
             snap.pointer.pinching &&
             pos.insideCanvas
           ) {
-            if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
-              extendStrokeAt(world.x, world.y);
+            if (
+              (tool === "pen" || tool === "highlighter" || tool === "eraser") &&
+              handStrokeRef.current
+            ) {
+              addHandPoint(pos.u, pos.v, world.x, world.y);
             } else if (tool === "pan" && handPanLastRef.current) {
               const dx = pos.u - handPanLastRef.current.x;
               const dy = pos.v - handPanLastRef.current.y;
@@ -1196,12 +1226,24 @@ export const MagicBoardPage: React.FC = () => {
             }
           } else if (!snap.pointer.pinching && wasPinching) {
             handPanLastRef.current = null;
+            handStrokeRef.current = false;
+            lastHandPointRef.current = null;
             setIsDrawing(false);
           }
         } else if (!snap.pointer.pinching && wasPinching) {
           handPanLastRef.current = null;
+          handStrokeRef.current = false;
+            lastHandPointRef.current = null;
           setIsDrawing(false);
         }
+      } else if (snap.mode !== "MOUSE" && prevPinchRef.current) {
+        // Hand lost while pinching: end the stroke now. Otherwise, when the hand came back
+        // still pinching, the old stroke was continued with a long straight line.
+        prevPinchRef.current = false;
+        handStrokeRef.current = false;
+            lastHandPointRef.current = null;
+        handPanLastRef.current = null;
+        setIsDrawing(false);
       }
     });
 
@@ -1215,6 +1257,7 @@ export const MagicBoardPage: React.FC = () => {
 
       handPenDownRef.current = false;
       remotePanLastRef.current = null;
+      lastHandPointRef.current = null;
       remoteActionStateRef.current = "idle";
       setIsDrawing(false);
 
@@ -1343,6 +1386,7 @@ export const MagicBoardPage: React.FC = () => {
               remotePanLastRef.current = { x: pos.u, y: pos.v };
             } else {
               beginStrokeAt(world.x, world.y);
+              lastHandPointRef.current = { x: pos.u, y: pos.v };
             }
             showToast("Action started — press again to stop");
             return;

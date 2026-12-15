@@ -5,12 +5,14 @@
  */
 
 import { WebCamera } from "@vision/camera.js";
+import { PhoneCamera } from "@/services/phoneCamera";
 import { WebHandMLDetector } from "@vision/detection_ml.js";
 import { BoardCalibrator } from "@vision/calibration.js";
 import { CoordinateMapper } from "@vision/mapping.js";
 import { RemoteHandler, RemoteEventPayload } from "@vision/remote.js";
 import { loadSettings, getSettings } from "@vision/settings.js";
 import { cameraToViewport, resolveHandPointer } from "@vision/interaction.js";
+import { boardCornersInCamera, CalibrationMetrics } from "@/utils/checkerboardCalibration";
 
 export type VisionMode = "HAND_ML" | "REMOTE" | "MOUSE";
 export type MappingMode = "SELFIE" | "PROJECTOR";
@@ -50,6 +52,47 @@ export interface VisionSnapshot {
   };
 }
 
+/** Calibration settings (web/config/settings.json > "calibration"), same keys as the Python app. */
+export interface CalibrationSettings {
+  patternCorners: [number, number];     // inner corners (cols, rows) of the displayed checkerboard
+  cornerPatternSize: number;            // fraction of the screen used by the checkerboard (0-1)
+  calibFrames: number;                  // detections combined (median) per corner
+  maxErrorPx: number;                   // mean error above this = bad calibration
+  settleDelayS: number;                 // wait after the checkerboard moves before detecting
+  cornerTimeoutS: number;               // give up if a corner is never detected
+}
+
+/** Outcome of a calibration, same rule as the Python app (modules/calibration.py, _apply). */
+export type CalibrationOutcome = "accepted" | "rejected_kept_previous" | "bad_kept_no_previous";
+
+/** localStorage key of the calibration method + metrics (H itself is saved by web/js/calibration.js). */
+const CALIBRATION_META_KEY = "sc_calibration_meta";
+
+interface CalibrationMeta {
+  mode: CalibrationMode;
+  metrics?: CalibrationMetrics;
+  uiSize?: [number, number];
+  savedAt: number;
+}
+
+function readCalibrationMeta(): CalibrationMeta | null {
+  try {
+    const raw = window.localStorage.getItem(CALIBRATION_META_KEY);
+    return raw ? (JSON.parse(raw) as CalibrationMeta) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCalibrationMeta(meta: CalibrationMeta | null) {
+  try {
+    if (meta) window.localStorage.setItem(CALIBRATION_META_KEY, JSON.stringify(meta));
+    else window.localStorage.removeItem(CALIBRATION_META_KEY);
+  } catch {
+    // private browsing / quota: the calibration still works for this session
+  }
+}
+
 type SnapshotListener = (snapshot: VisionSnapshot) => void;
 type RemoteActionListener = (event: "LEFT_CLICK" | "RIGHT_CLICK", snapshot: VisionSnapshot) => void;
 
@@ -76,7 +119,7 @@ function activateHandTarget(target: Element | null): boolean {
 }
 
 class VisionBridge {
-  private camera: WebCamera | null = null;
+  private camera: WebCamera | PhoneCamera | null = null;
   private mlDetector: WebHandMLDetector | null = null;
   private calibrator: BoardCalibrator | null = null;
   private mapper: CoordinateMapper | null = null;
@@ -139,7 +182,8 @@ class VisionBridge {
     await loadSettings("../config/settings.json").catch(() => { });
     const cfg = getSettings();
 
-    this.camera = new WebCamera();
+    // Phone camera when camera.phone_stream_url is set (stream proxied at /phonecam), else the webcam.
+    this.camera = String(cfg.camera?.phone_stream_url || "").trim() ? new PhoneCamera("/phonecam") : new WebCamera();
     this.calibrator = new BoardCalibrator(cfg.board?.board_width ?? 1280, cfg.board?.board_height ?? 720);
     this.mapper = new CoordinateMapper(this.calibrator);
     this.mlDetector = new WebHandMLDetector();
@@ -148,6 +192,7 @@ class VisionBridge {
     this.snapshot.calibrated = this.calibrator.isCalibrated;
     this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
     this.snapshot.boardCorners = this.calibrator.srcCorners.map((pt) => [...pt]);
+    this.restoreSavedCalibration();
 
     // Listen to hardware presentation remote / keyboard.
     window.addEventListener("keydown", this.handleKeyDown);
@@ -247,7 +292,7 @@ class VisionBridge {
     H: number[][],
     uiSize: [number, number],
     meanErrorPx: number,
-    mode: CalibrationMode = "checkerboard_auto",
+    mode: CalibrationMode = "checkerboard_corners",
     srcCorners?: number[][]
   ) {
     if (!this.calibrator || !this.mapper) return;
@@ -274,7 +319,61 @@ class VisionBridge {
     this.emit();
   }
 
+  /** Calibration settings with the Python defaults when a key is missing. */
+  getCalibrationSettings(): CalibrationSettings {
+    const c = (getSettings().calibration ?? {}) as Record<string, any>;
+    const pair = (v: any, d: [number, number]): [number, number] =>
+      Array.isArray(v) && v.length === 2 ? [Number(v[0]), Number(v[1])] : d;
+    const num = (v: any, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    return {
+      patternCorners: pair(c.pattern_corners, [5, 7]),
+      cornerPatternSize: Math.min(0.9, Math.max(0.1, num(c.corner_pattern_size, 0.6))),
+      calibFrames: Math.max(1, Math.round(num(c.calib_frames, 8))),
+      maxErrorPx: num(c.max_error_px, 4),
+      settleDelayS: num(c.settle_delay_s, 1.0),
+      cornerTimeoutS: num(c.corner_timeout_s, 15),
+    };
+  }
+
+  /** true when a checkerboard / 4-click homography (not browser_auto) is currently active. */
+  hasHomographyCalibration(): boolean {
+    const meta = readCalibrationMeta();
+    return Boolean(meta && meta.mode !== "browser_auto" && this.calibrator?.H);
+  }
+
+  /**
+   * Apply a new homography with the Python rule (modules/calibration.py, CalibrationSession._apply):
+   * a result whose mean error is >= maxErrorPx does NOT replace a previous calibration;
+   * with no previous calibration it is kept anyway (better than nothing).
+   */
+  applyCalibrationResult(
+    H: number[][],
+    uiSize: [number, number],
+    metrics: CalibrationMetrics,
+    mode: CalibrationMode,
+    maxErrorPx: number
+  ): CalibrationOutcome {
+    const good = metrics.meanErrorPx < maxErrorPx;
+    if (!good && this.hasHomographyCalibration()) return "rejected_kept_previous";
+    const corners = boardCornersInCamera(H, uiSize[0], uiSize[1]);
+    this.applyHomographyCalibration(H, uiSize, metrics.validationMeanPx, mode, corners);
+    writeCalibrationMeta({ mode, metrics, uiSize, savedAt: Date.now() });
+    return good ? "accepted" : "bad_kept_no_previous";
+  }
+
+  /** Reload the saved homography mode at start (the Python app loads calibration_data.json). */
+  private restoreSavedCalibration() {
+    const meta = readCalibrationMeta();
+    if (!meta || meta.mode === "browser_auto" || !this.calibrator?.H) return;
+    this.snapshot.mappingMode = "PROJECTOR";
+    this.snapshot.calibrationMode = meta.mode;
+    this.snapshot.calibrated = true;
+    this.snapshot.calibrationErrorPx = meta.metrics?.validationMeanPx ?? this.snapshot.calibrationErrorPx;
+    this.mlDetector?.setBoardPolygon(this.calibrator.srcCorners);
+  }
+
   setBrowserAutoCalibration() {
+    writeCalibrationMeta({ mode: "browser_auto", savedAt: Date.now() });
     this.snapshot.mappingMode = "SELFIE";
     this.snapshot.calibrationMode = "browser_auto";
     this.mlDetector?.setBoardPolygon(null);
@@ -288,6 +387,7 @@ class VisionBridge {
 
   resetBoardCalibration() {
     if (!this.calibrator) return;
+    writeCalibrationMeta(null);
     this.calibrator.reset();
     this.snapshot.calibrated = this.calibrator.isCalibrated;
     this.snapshot.calibrationErrorPx = this.calibrator.lastMetrics?.meanValidationErrorPx ?? 0;
@@ -440,8 +540,8 @@ class VisionBridge {
           landmarks: raw.landmarks,
         };
       } else if (this.hasSmooth && now - this.lastDetectedAt < 250) {
-        // Hold last smoothed pointer briefly across 1-2 dropped MediaPipe frames to avoid flicker
-        this.snapshot.pointer.pinching = false;
+        // Hold last smoothed pointer (and its pinch state) briefly across 1-2 dropped MediaPipe
+        // frames. Forcing pinching = false here cut every stroke in pieces at each dropped frame.
       } else {
         this.hasSmooth = false;
         this.clearHover();

@@ -66,7 +66,7 @@ function matMul3(A: number[][], B: number[][]): number[][] {
   return C;
 }
 
-function invert3(M: number[][]): number[][] {
+export function invert3(M: number[][]): number[][] {
   const [[a, b, c], [d, e, f], [g, h, i]] = M;
   const A = e * i - f * h;
   const B = -(d * i - f * g);
@@ -303,6 +303,147 @@ export function orientCorners(corners: number[][]): number[][] {
     return [...corners].reverse();
   }
   return corners;
+}
+
+/* ==================== Calibration methods + validation ====================
+ * Same methods and metrics as modules/calibration.py (Python, commit c7c913b):
+ *  - checkerboard displayed in the 4 screen corners: H on all 4 x cols*rows corners,
+ *    validation = leave-one-corner-out (H from 3 corners, tested on the 4th);
+ *  - 4 clicks: exact fit with 4 points, so no independent validation exists.
+ */
+
+export interface CalibrationMetrics {
+  meanErrorPx: number;        // reprojection error on the fitting points (mean)
+  maxErrorPx: number;         // reprojection error on the fitting points (max)
+  validationMeanPx: number;   // error of the independent check (mean)
+  validationMaxPx: number;    // error of the independent check (max)
+  validationLabel: string;    // name of the check, shown in the result
+}
+
+/** Euclidean errors |H(src) - dst| in board pixels, one per point (not rounded). */
+function pointErrors(H: number[][], src: number[][], dst: number[][]): number[] {
+  return applyHomography(H, src).map(([u, v], i) => Math.hypot(u - dst[i][0], v - dst[i][1]));
+}
+
+function meanOf(v: number[]): number {
+  return v.reduce((s, x) => s + x, 0) / Math.max(1, v.length);
+}
+
+/** Point-wise median of several detections of the same corners (robust to one bad frame). */
+export function medianPoints(samples: number[][][]): number[][] {
+  const median = (v: number[]) => {
+    const s = [...v].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  return samples[0].map((_, i) => [
+    median(samples.map((smp) => smp[i][0])),
+    median(samples.map((smp) => smp[i][1])),
+  ]);
+}
+
+/**
+ * Checkerboard DISPLAYED in one screen corner: (x0, y0) = top-left of the checkerboard, sq = square
+ * side, in board (= interface) pixels. `size` = fraction of the screen the checkerboard may use.
+ * A white margin of one square is kept between the checkerboard and the screen edge (quiet zone:
+ * the detector needs white around the outer black squares).
+ */
+export function displayedCornerLayout(
+  cols: number,
+  rows: number,
+  W: number,
+  H: number,
+  size: number,
+  corner: CornerId
+): { x0: number; y0: number; sq: number } {
+  const nx = cols + 1;   // squares = inner corners + 1
+  const ny = rows + 1;
+  const sq = Math.floor(Math.min((size * W) / nx, (size * H) / ny));
+  const left = corner === "tl" || corner === "bl";
+  const top = corner === "tl" || corner === "tr";
+  return {
+    x0: left ? sq : W - sq - nx * sq,
+    y0: top ? sq : H - sq - ny * sq,
+    sq,
+  };
+}
+
+/** Board pixels of the inner corners of the checkerboard displayed in `corner`, row by row. */
+export function displayedCornerReferencePoints(
+  cols: number,
+  rows: number,
+  W: number,
+  H: number,
+  size: number,
+  corner: CornerId
+): number[][] {
+  const { x0, y0, sq } = displayedCornerLayout(cols, rows, W, H, size, corner);
+  const pts: number[][] = [];
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      pts.push([x0 + (i + 1) * sq, y0 + (j + 1) * sq]);
+    }
+  }
+  return pts;
+}
+
+/**
+ * Checkerboard seen in the 4 board corners: items = per corner, camera points (src) and the
+ * matching board points (dst). H fitted on all corners; validation = leave-one-corner-out
+ * (H estimated with 3 corners, tested on the 4th, for each corner).
+ */
+export function calibrateCorners(
+  items: Array<{ src: number[][]; dst: number[][] }>
+): { H: number[][]; metrics: CalibrationMetrics } {
+  const src = items.flatMap((p) => p.src);
+  const dst = items.flatMap((p) => p.dst);
+  const Hmat = estimateHomographyNormalizedDLT(src, dst);
+  const fit = pointErrors(Hmat, src, dst);
+  const loo: number[] = [];
+  items.forEach((left, k) => {
+    const others = items.filter((_, i) => i !== k);
+    const Hk = estimateHomographyNormalizedDLT(
+      others.flatMap((p) => p.src),
+      others.flatMap((p) => p.dst)
+    );
+    loo.push(...pointErrors(Hk, left.src, left.dst));
+  });
+  return {
+    H: Hmat,
+    metrics: {
+      meanErrorPx: meanOf(fit),
+      maxErrorPx: Math.max(...fit),
+      validationMeanPx: meanOf(loo),
+      validationMaxPx: Math.max(...loo),
+      validationLabel: "leave-one-corner-out",
+    },
+  };
+}
+
+/** 4 clicked board corners (TL, TR, BR, BL): exact fit, the "validation" is the fit error (~0). */
+export function calibrateFourClicks(
+  clicks: number[][],
+  W: number,
+  H: number
+): { H: number[][]; metrics: CalibrationMetrics } {
+  const dst = [[0, 0], [W, 0], [W, H], [0, H]];
+  const Hmat = estimateHomographyNormalizedDLT(clicks, dst);
+  const fit = pointErrors(Hmat, clicks, dst);
+  return {
+    H: Hmat,
+    metrics: {
+      meanErrorPx: meanOf(fit),
+      maxErrorPx: Math.max(...fit),
+      validationMeanPx: meanOf(fit),
+      validationMaxPx: Math.max(...fit),
+      validationLabel: "aucune (4 points : ajustement exact)",
+    },
+  };
+}
+
+/** Board corners seen in the camera image: H^-1 applied to (0,0), (W,0), (W,H), (0,H). */
+export function boardCornersInCamera(H: number[][], W: number, Hh: number): number[][] {
+  return applyHomography(invert3(H), [[0, 0], [W, 0], [W, Hh], [0, Hh]]);
 }
 
 /* ==================== Pure JS Checkerboard Detector ==================== */

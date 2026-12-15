@@ -1,6 +1,7 @@
 {
   "camera": {
     "camera_source": 0,
+    "phone_stream_url": "",
     "frame_width": 640,
     "frame_height": 480,
     "fps_target": 60,
@@ -47,7 +48,9 @@
     "dwell_click_ms": 900,
     "hover_scale": 1.08,
     "animation_duration_ms": 150,
-    "font_handwritten": "assets/fonts/PatrickHand-Regular.ttf"
+    "font_handwritten": "assets/fonts/PatrickHand-Regular.ttf",
+    "draw_min_step_px": 2.0,
+    "draw_max_jump_px": 80.0
   },
   "calibration": {
     "calibration_data_path": "config/calibration_data.json",
@@ -63,7 +66,13 @@
       [960.0, 180.0],
       [320.0, 540.0],
       [960.0, 540.0]
-    ]
+    ],
+    "pattern_corners": [5, 7],
+    "corner_pattern_size": 0.6,
+    "calib_frames": 8,
+    "max_error_px": 4.0,
+    "settle_delay_s": 1.0,
+    "corner_timeout_s": 15.0
   },
   "detection_skin": {
     "skin_cr_min": 133,

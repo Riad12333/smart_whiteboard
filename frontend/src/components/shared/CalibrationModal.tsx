@@ -1,17 +1,30 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Button, Input } from "@/components/ui/DesignSystem";
-import { CalibrationMode, visionBridge, VisionSnapshot } from "@/services/visionBridge";
+/**
+ * Camera -> board calibration screen.
+ * Same flow and rules as the Python app (modules/calibration.py, CalibrationSession, commit c7c913b):
+ *  - checkerboard displayed in the 4 screen corners (automatic, nothing to print): the app shows
+ *    it in TL, TR, BR, BL; per corner, wait settle_delay_s, collect calib_frames detections
+ *    (median); after 4 corners, DLT + leave-one-corner-out;
+ *  - 4 clicks (fallback): exact fit, no independent validation;
+ *  - a result whose mean error >= max_error_px does not replace a previous calibration.
+ * All settings come from web/config/settings.json > "calibration".
+ */
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/DesignSystem";
 import {
-  CHECKERBOARD_COLS,
-  CHECKERBOARD_ROWS,
-  computeReprojectionError,
+  CalibrationMode,
+  CalibrationOutcome,
+  visionBridge,
+  VisionSnapshot,
+} from "@/services/visionBridge";
+import {
+  calibrateCorners,
+  calibrateFourClicks,
+  CalibrationMetrics,
   CornerId,
-  cornerReferencePoints,
   detectCheckerboardFromImageData,
-  estimateHomographyNormalizedDLT,
-  PrintedBoardConfig,
-  projectedCheckerboardLayout,
-  projectedReferencePoints,
+  displayedCornerLayout,
+  displayedCornerReferencePoints,
+  medianPoints,
 } from "@/utils/checkerboardCalibration";
 
 const MANUAL_CORNER_LABELS = [
@@ -21,199 +34,251 @@ const MANUAL_CORNER_LABELS = [
   "4. Bas-Gauche",
 ];
 
-const PRINTED_CORNERS: Array<{ id: CornerId; label: string }> = [
+const CORNERS: Array<{ id: CornerId; label: string }> = [
   { id: "tl", label: "Haut-Gauche (TL)" },
   { id: "tr", label: "Haut-Droit (TR)" },
   { id: "br", label: "Bas-Droit (BR)" },
   { id: "bl", label: "Bas-Gauche (BL)" },
 ];
 
+/** Run the checkerboard detector every DETECT_EVERY animation frames (the JS detector is slow). */
+const DETECT_EVERY = 8;
+
 interface CalibrationModalProps {
   open: boolean;
   onClose: () => void;
+}
+
+/** Result text, same wording as the Python result screen. */
+function resultText(outcome: CalibrationOutcome, m: CalibrationMetrics): string {
+  const errors =
+    `erreur moyenne ${m.meanErrorPx.toFixed(2)} px   max ${m.maxErrorPx.toFixed(2)} px\n` +
+    `(${m.validationLabel} : ${m.validationMeanPx.toFixed(2)} px)`;
+  if (outcome === "accepted") return "Calibration OK\n" + errors;
+  if (outcome === "rejected_kept_previous") {
+    return "Calibration MAUVAISE - recommencez\n" + errors + "\nAncienne calibration conservée";
+  }
+  return (
+    "Calibration MAUVAISE - recommencez\n" +
+    errors +
+    "\n(gardée faute de mieux : aucune calibration précédente)"
+  );
 }
 
 export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClose }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
 
+  // Settings are read when the screen opens (they can be changed in web/config/settings.json).
+  const cs = useMemo(() => visionBridge.getCalibrationSettings(), [open]);
+  const [mCols, mRows] = cs.patternCorners;
+
   const [vision, setVision] = useState<VisionSnapshot>(visionBridge.getSnapshot());
   const [tab, setTab] = useState<CalibrationMode>(visionBridge.getSnapshot().calibrationMode);
   const [statusMsg, setStatusMsg] = useState<string>("");
+  const [statusOk, setStatusOk] = useState<boolean | null>(null);
 
-  // Mode 2: Projected Checkerboard fullscreen overlay
-  const [projectingFullscreen, setProjectingFullscreen] = useState(false);
-  const [projectedSamples, setProjectedSamples] = useState<number[][][]>([]);
-
-  // Mode 3: Printed Checkerboard (4 corners)
-  const [printedCfg, setPrintedCfg] = useState<PrintedBoardConfig>({
-    squareMm: 25,
-    boardWidthMm: 1200,
-    boardHeightMm: 675,
-    cornerMarginMm: 0,
-  });
+  // Checkerboard displayed in the 4 corners (fullscreen, moves by itself)
+  const [running, setRunning] = useState(false);
   const [cornerIdx, setCornerIdx] = useState(0);
-  const [cornerCaptures, setCornerCaptures] = useState<Record<CornerId, number[][] | null>>({
-    tl: null,
-    tr: null,
-    br: null,
-    bl: null,
-  });
+  const [captureCount, setCaptureCount] = useState(0);
+  const [cornerMsg, setCornerMsg] = useState("");
+  const runRef = useRef<{
+    corner: number;                                   // index in CORNERS
+    t0: number;                                       // when the checkerboard moved to this corner
+    samples: number[][][];                            // detections of the current corner
+    items: Array<{ src: number[][]; dst: number[][] }>;
+    W: number;
+    H: number;
+  } | null>(null);
 
-  // Mode 4: Manual 4 clicks
+  // 4 clicks
   const [manualPoints, setManualPoints] = useState<number[][]>([]);
-  const [lastDetectedCorners, setLastDetectedCorners] = useState<number[][] | null>(null);
 
   useEffect(() => {
     return visionBridge.subscribe(setVision);
   }, []);
 
+  const showResult = (text: string, ok: boolean) => {
+    setStatusMsg(text);
+    setStatusOk(ok);
+  };
+
+  const startCorners = () => {
+    runRef.current = {
+      corner: 0,
+      t0: performance.now(),
+      samples: [],
+      items: [],
+      W: window.innerWidth || 1280,
+      H: window.innerHeight || 720,
+    };
+    setCornerIdx(0);
+    setCaptureCount(0);
+    setCornerMsg("En attente de la caméra...");
+    setStatusMsg("");
+    setStatusOk(null);
+    setRunning(true);
+  };
+
+  const stopCorners = () => {
+    runRef.current = null;
+    setRunning(false);
+  };
+
   useEffect(() => {
     if (!open) {
-      setProjectingFullscreen(false);
+      stopCorners();
       return;
     }
-    setTab(visionBridge.getSnapshot().calibrationMode);
     setStatusMsg("");
+    setStatusOk(null);
+    // The projected-checkerboard mode was removed: an old saved "checkerboard_auto" opens on the corners tab.
+    const mode = visionBridge.getSnapshot().calibrationMode;
+    setTab(mode === "checkerboard_auto" ? "checkerboard_corners" : mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Camera preview + live checkerboard detection loop (when in checkerboard tabs)
+  // Escape cancels the displayed checkerboard without touching the current calibration.
+  useEffect(() => {
+    if (!running) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stopCorners();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [running]);
+
+  /** Detect the checkerboard in the current video frame. */
+  const detectNow = (cols: number, rows: number): number[][] | null => {
+    const video = visionBridge.getVideoElement();
+    if (!video || video.readyState < 2) return null;
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    if (!offscreenRef.current) offscreenRef.current = document.createElement("canvas");
+    const oc = offscreenRef.current;
+    oc.width = vw;
+    oc.height = vh;
+    const octx = oc.getContext("2d", { willReadFrequently: true });
+    if (!octx) return null;
+    octx.drawImage(video, 0, 0, vw, vh);
+    return detectCheckerboardFromImageData(octx.getImageData(0, 0, vw, vh), cols, rows);
+  };
+
+  /** One step of the 4-corner calibration (called with each detection result). */
+  const stepCorners = (c: number[][] | null, now: number) => {
+    const run = runRef.current;
+    if (!run) return;
+    const corner = CORNERS[run.corner];
+    if (!c) {
+      setCornerMsg("Damier NON détecté (la caméra doit voir tout l'écran)");
+      if (now - run.t0 > cs.cornerTimeoutS * 1000) {
+        stopCorners();
+        showResult(`Échec : damier introuvable au coin ${corner.label}.\nVérifiez le cadrage caméra / l'éclairage.`, false);
+      }
+      return;
+    }
+    setCornerMsg("Damier détecté");
+    run.samples.push(c);
+    setCaptureCount(run.samples.length);
+    if (run.samples.length < cs.calibFrames) return;
+
+    // Corner done: median of its detections <-> where we drew its inner corners.
+    run.items.push({
+      src: medianPoints(run.samples),
+      dst: displayedCornerReferencePoints(mCols, mRows, run.W, run.H, cs.cornerPatternSize, corner.id),
+    });
+    if (run.items.length < 4) {
+      run.corner += 1;                       // move the checkerboard to the next corner
+      run.t0 = now;
+      run.samples = [];
+      setCornerIdx(run.corner);
+      setCaptureCount(0);
+      setCornerMsg("");
+      return;
+    }
+    // 4 corners captured -> DLT on all corners + leave-one-corner-out.
+    const { items, W, H } = run;
+    stopCorners();
+    try {
+      const r = calibrateCorners(items);
+      const outcome = visionBridge.applyCalibrationResult(r.H, [W, H], r.metrics, "checkerboard_corners", cs.maxErrorPx);
+      showResult(resultText(outcome, r.metrics), outcome === "accepted");
+    } catch (e) {
+      showResult(`Échec du calcul : ${(e as Error).message}`, false);
+    }
+  };
+
+  // Detection loop + camera preview.
   useEffect(() => {
     if (!open) return;
     let raf = 0;
     let frameTick = 0;
 
     const drawLoop = () => {
-      const canvas = canvasRef.current;
+      const now = performance.now();
       const video = visionBridge.getVideoElement();
-      if (canvas) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const vw = video?.videoWidth || 640;
-          const vh = video?.videoHeight || 480;
-          if (canvas.width !== vw || canvas.height !== vh) {
-            canvas.width = vw;
-            canvas.height = vh;
-          }
+      const videoReady = Boolean(video && video.readyState >= 2 && vision.hasCamera);
 
-          if (video && video.readyState >= 2 && vision.hasCamera) {
-            ctx.drawImage(video, 0, 0, vw, vh);
+      // 1. Checkerboard detection while the checkerboard is displayed (the preview is hidden then).
+      frameTick++;
+      const run = runRef.current;
+      if (run && videoReady && frameTick % DETECT_EVERY === 0) {
+        // Let the checkerboard settle in its new corner (and the camera exposure adapt) first.
+        if (now - run.t0 >= cs.settleDelayS * 1000) {
+          stepCorners(detectNow(mCols, mRows), now);
+        }
+      }
 
-            // Run pure-JS checkerboard detection every 8 frames when in checkerboard modes
-            frameTick++;
-            if (
-              (tab === "checkerboard_auto" || tab === "checkerboard_corners") &&
-              frameTick % 8 === 0
-            ) {
-              if (!offscreenRef.current) {
-                offscreenRef.current = document.createElement("canvas");
-              }
-              const oc = offscreenRef.current;
-              oc.width = vw;
-              oc.height = vh;
-              const octx = oc.getContext("2d");
-              if (octx) {
-                octx.drawImage(video, 0, 0, vw, vh);
-                const imgData = octx.getImageData(0, 0, vw, vh);
-                const detected = detectCheckerboardFromImageData(
-                  imgData,
-                  CHECKERBOARD_COLS,
-                  CHECKERBOARD_ROWS
-                );
-                setLastDetectedCorners(detected);
-                if (projectingFullscreen && detected) {
-                  setProjectedSamples((prev) => {
-                    const next = [...prev, detected];
-                    if (next.length >= 4) {
-                      // Average detected corners & solve normalized DLT
-                      const avg = detected.map((_, i) => [
-                        next.reduce((s, sample) => s + sample[i][0], 0) / next.length,
-                        next.reduce((s, sample) => s + sample[i][1], 0) / next.length,
-                      ]);
-                      const W = window.innerWidth || 1280;
-                      const H = window.innerHeight || 720;
-                      const dst = projectedReferencePoints(
-                        CHECKERBOARD_COLS,
-                        CHECKERBOARD_ROWS,
-                        W,
-                        H
-                      );
-                      try {
-                        const Hmat = estimateHomographyNormalizedDLT(avg, dst);
-                        const err = computeReprojectionError(Hmat, avg, dst);
-                        visionBridge.applyHomographyCalibration(
-                          Hmat,
-                          [W, H],
-                          err.meanErrorPx,
-                          "checkerboard_auto"
-                        );
-                        setProjectingFullscreen(false);
-                        setStatusMsg(
-                          `Damier projeté calibré ! Erreur moyenne : ${err.meanErrorPx} px (max ${err.maxErrorPx} px).`
-                        );
-                      } catch {
-                        // keep sampling
-                      }
-                      return [];
-                    }
-                    return next;
-                  });
-                }
-              }
+      // 2. Preview (only when the modal is visible).
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (canvas && ctx) {
+        const vw = video?.videoWidth || 640;
+        const vh = video?.videoHeight || 480;
+        if (canvas.width !== vw || canvas.height !== vh) {
+          canvas.width = vw;
+          canvas.height = vh;
+        }
+        if (videoReady && video) {
+          ctx.drawImage(video, 0, 0, vw, vh);
+        } else {
+          ctx.fillStyle = "#111827";
+          ctx.fillRect(0, 0, vw, vh);
+          ctx.fillStyle = "#E5E7EB";
+          ctx.font = "15px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText("Caméra inactive — allumez la caméra (mode Main ou Remote)", vw / 2, vh / 2);
+        }
+
+        // 4-click polygon and numbered markers.
+        if (tab === "manual_4pt") {
+          if (manualPoints.length >= 2) {
+            ctx.strokeStyle = "#16A34A";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(manualPoints[0][0], manualPoints[0][1]);
+            for (let i = 1; i < manualPoints.length; i++) {
+              ctx.lineTo(manualPoints[i][0], manualPoints[i][1]);
             }
-          } else {
-            ctx.fillStyle = "#111827";
-            ctx.fillRect(0, 0, vw, vh);
-            ctx.fillStyle = "#E5E7EB";
-            ctx.font = "15px sans-serif";
-            ctx.textAlign = "center";
-            ctx.fillText(
-              "Caméra inactive — allumez la caméra (mode Main ou Remote)",
-              vw / 2,
-              vh / 2
-            );
+            if (manualPoints.length === 4) ctx.closePath();
+            ctx.stroke();
           }
-
-          // Draw detected checkerboard corners overlay
-          if (
-            (tab === "checkerboard_auto" || tab === "checkerboard_corners") &&
-            lastDetectedCorners
-          ) {
-            lastDetectedCorners.forEach(([cx, cy], idx) => {
-              ctx.fillStyle = idx === 0 ? "#EF4444" : "#10B981";
-              ctx.beginPath();
-              ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-              ctx.fill();
-            });
-          }
-
-          // Draw manual 4-click overlay
-          if (tab === "manual_4pt") {
-            if (manualPoints.length >= 2) {
-              ctx.strokeStyle = "#16A34A";
-              ctx.lineWidth = 2.5;
-              ctx.beginPath();
-              ctx.moveTo(manualPoints[0][0], manualPoints[0][1]);
-              for (let i = 1; i < manualPoints.length; i++) {
-                ctx.lineTo(manualPoints[i][0], manualPoints[i][1]);
-              }
-              if (manualPoints.length === 4) ctx.closePath();
-              ctx.stroke();
-            }
-            manualPoints.forEach(([px, py], idx) => {
-              ctx.fillStyle = "#DC2626";
-              ctx.beginPath();
-              ctx.arc(px, py, 7, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = "#FFFFFF";
-              ctx.lineWidth = 2;
-              ctx.stroke();
-              ctx.fillStyle = "#FACC15";
-              ctx.font = "bold 13px sans-serif";
-              ctx.textAlign = "left";
-              ctx.fillText(MANUAL_CORNER_LABELS[idx], px + 10, py - 6);
-            });
-          }
+          manualPoints.forEach(([px, py], idx) => {
+            ctx.fillStyle = "#DC2626";
+            ctx.beginPath();
+            ctx.arc(px, py, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = "#FACC15";
+            ctx.font = "bold 13px sans-serif";
+            // Keep the label inside the image when the point is near an edge.
+            const nearRight = px > canvas.width - 130;
+            ctx.textAlign = nearRight ? "right" : "left";
+            ctx.fillText(MANUAL_CORNER_LABELS[idx], nearRight ? px - 10 : px + 10, py < 20 ? py + 20 : py - 6);
+          });
         }
       }
       raf = requestAnimationFrame(drawLoop);
@@ -221,7 +286,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
 
     raf = requestAnimationFrame(drawLoop);
     return () => cancelAnimationFrame(raf);
-  }, [open, tab, vision.hasCamera, manualPoints, lastDetectedCorners, projectingFullscreen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab, vision.hasCamera, manualPoints, running]);
 
   if (!open) return null;
 
@@ -231,109 +297,49 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-
-    const camX = Math.round(((e.clientX - rect.left) / rect.width) * canvas.width);
-    const camY = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
+    // The canvas uses "object-contain": the camera image is scaled uniformly and centered,
+    // with empty bars on the sides (or top/bottom). Map the click through the drawn area only.
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const offX = (rect.width - canvas.width * scale) / 2;
+    const offY = (rect.height - canvas.height * scale) / 2;
+    const camX = Math.round((e.clientX - rect.left - offX) / scale);
+    const camY = Math.round((e.clientY - rect.top - offY) / scale);
+    if (camX < 0 || camY < 0 || camX > canvas.width || camY > canvas.height) return; // click in a bar
     setManualPoints((prev) => [...prev, [camX, camY]]);
     setStatusMsg("");
+    setStatusOk(null);
   };
 
   const handleValidateManual = () => {
     if (manualPoints.length !== 4) return;
-    try {
-      const W = window.innerWidth || 1280;
-      const H = window.innerHeight || 720;
-      const dst = [
-        [0, 0],
-        [W, 0],
-        [W, H],
-        [0, H],
-      ];
-      const Hmat = estimateHomographyNormalizedDLT(manualPoints, dst);
-      const err = computeReprojectionError(Hmat, manualPoints, dst);
-      visionBridge.applyHomographyCalibration(
-        Hmat,
-        [W, H],
-        err.meanErrorPx,
-        "manual_4pt",
-        manualPoints
-      );
-      setStatusMsg(
-        `Calibration manuelle DLT réussie ! Erreur : ${err.meanErrorPx} px (max ${err.maxErrorPx} px).`
-      );
-      setTimeout(() => onClose(), 800);
-    } catch {
-      setStatusMsg("Erreur : les 4 coins ne doivent pas être alignés.");
-    }
-  };
-
-  const handleCapturePrintedCorner = () => {
-    if (!lastDetectedCorners) {
-      setStatusMsg("Aucun damier 5×7 détecté dans la caméra pour ce coin.");
-      return;
-    }
-    const corner = PRINTED_CORNERS[cornerIdx].id;
-    const updated = { ...cornerCaptures, [corner]: lastDetectedCorners };
-    setCornerCaptures(updated);
-    if (cornerIdx < 3) {
-      setCornerIdx(cornerIdx + 1);
-      setStatusMsg(`Coin ${PRINTED_CORNERS[cornerIdx].label} capturé ! Passez au suivant.`);
-    } else {
-      // All 4 corners captured -> solve DLT across 4 x 35 = 140 points
-      const W = window.innerWidth || 1280;
-      const H = window.innerHeight || 720;
-      const srcAll: number[][] = [];
-      const dstAll: number[][] = [];
-      for (const c of PRINTED_CORNERS) {
-        const pts = updated[c.id];
-        if (!pts) return;
-        srcAll.push(...pts);
-        dstAll.push(
-          ...cornerReferencePoints(
-            printedCfg,
-            CHECKERBOARD_COLS,
-            CHECKERBOARD_ROWS,
-            W,
-            H,
-            c.id
-          )
-        );
-      }
-      try {
-        const Hmat = estimateHomographyNormalizedDLT(srcAll, dstAll);
-        const err = computeReprojectionError(Hmat, srcAll, dstAll);
-        visionBridge.applyHomographyCalibration(
-          Hmat,
-          [W, H],
-          err.meanErrorPx,
-          "checkerboard_corners"
-        );
-        setStatusMsg(
-          `Damier imprimé (4 coins) calibré ! Erreur moyenne : ${err.meanErrorPx} px (max ${err.maxErrorPx} px).`
-        );
-      } catch {
-        setStatusMsg("Échec du calcul DLT sur les 4 coins. Vérifiez les captures.");
-      }
-    }
-  };
-
-  // Fullscreen projected 6x8 checkerboard overlay
-  if (projectingFullscreen) {
     const W = window.innerWidth || 1280;
     const H = window.innerHeight || 720;
-    const { x0, y0, sq } = projectedCheckerboardLayout(
-      CHECKERBOARD_COLS,
-      CHECKERBOARD_ROWS,
-      W,
-      H
-    );
-    const nx = CHECKERBOARD_COLS + 1;
-    const ny = CHECKERBOARD_ROWS + 1;
+    try {
+      const r = calibrateFourClicks(manualPoints, W, H);
+      // Python: the 4-click result is always saved (no threshold: the fit is exact).
+      visionBridge.applyCalibrationResult(r.H, [W, H], r.metrics, "manual_4pt", Infinity);
+      showResult(
+        "Calibration par 4 clics enregistrée\n(4 points : ajustement exact,\npas de validation indépendante)",
+        true
+      );
+    } catch {
+      setManualPoints([]);
+      setStatusMsg("Points invalides - recommencez (les coins ne doivent pas être alignés).");
+      setStatusOk(false);
+    }
+  };
 
+  // Fullscreen white screen with the checkerboard in the current corner.
+  if (running) {
+    const W = runRef.current?.W ?? window.innerWidth;
+    const H = runRef.current?.H ?? window.innerHeight;
+    const corner = CORNERS[cornerIdx];
+    const { x0, y0, sq } = displayedCornerLayout(mCols, mRows, W, H, cs.cornerPatternSize, corner.id);
+    const nx = mCols + 1;
+    const ny = mRows + 1;
     return (
-      <div className="fixed inset-0 z-[10050] bg-white flex items-center justify-center">
+      <div className="fixed inset-0 z-[10050] bg-white">
         <div
-          className="relative"
           style={{
             position: "fixed",
             left: x0,
@@ -348,27 +354,17 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
           {Array.from({ length: nx * ny }).map((_, idx) => {
             const r = Math.floor(idx / nx);
             const c = idx % nx;
-            return (
-              <div
-                key={idx}
-                style={{ backgroundColor: (r + c) % 2 === 0 ? "#000000" : "#FFFFFF" }}
-              />
-            );
+            return <div key={idx} style={{ backgroundColor: (r + c) % 2 === 0 ? "#000000" : "#FFFFFF" }} />;
           })}
         </div>
 
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[10060] flex items-center gap-3 px-4 py-2.5 rounded-xl bg-black/80 text-white text-sm shadow-xl">
+        {/* Status in the middle of the screen, away from the checkerboard */}
+        <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[10060] flex flex-col items-center gap-2 px-4 py-3 rounded-xl bg-black/80 text-white text-sm shadow-xl text-center">
           <span>
-            Détection damier 5×7 en cours ({projectedSamples.length}/4 vues)...
+            Coin {cornerIdx + 1}/4 : {corner.label} — {cornerMsg} ({captureCount}/{cs.calibFrames})
           </span>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              setProjectingFullscreen(false);
-              setProjectedSamples([]);
-            }}
-          >
+          <span className="text-xs opacity-80">Ne passez pas devant l&apos;écran.</span>
+          <Button size="sm" variant="secondary" onClick={stopCorners}>
             Annuler (Échap)
           </Button>
         </div>
@@ -383,9 +379,8 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
           <div>
             <h2 className="text-xl font-bold">Calibration Caméra / Tableau</h2>
             <p className="text-sm text-[var(--sc-text-secondary)]">
-              Mode actif :{" "}
-              <strong className="text-[var(--sc-accent)]">{vision.calibrationMode}</strong>
-              {vision.mappingMode === "PROJECTOR" && ` • Erreur DLT : ${vision.calibrationErrorPx} px`}
+              Mode actif : <strong className="text-[var(--sc-accent)]">{vision.calibrationMode}</strong>
+              {vision.mappingMode === "PROJECTOR" && ` • Erreur de validation : ${vision.calibrationErrorPx.toFixed(2)} px`}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -401,39 +396,20 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
           </div>
         </div>
 
-        {/* 4 Calibration Mode Tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-          <Button
-            size="sm"
-            variant={tab === "browser_auto" ? "primary" : "secondary"}
-            onClick={() => setTab("browser_auto")}
-          >
+        {/* Calibration mode tabs */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          <Button size="sm" variant={tab === "browser_auto" ? "primary" : "secondary"} onClick={() => setTab("browser_auto")}>
             Auto (Navigateur)
           </Button>
-          <Button
-            size="sm"
-            variant={tab === "checkerboard_auto" ? "primary" : "secondary"}
-            onClick={() => setTab("checkerboard_auto")}
-          >
-            Damier projeté
+          <Button size="sm" variant={tab === "checkerboard_corners" ? "primary" : "secondary"} onClick={() => setTab("checkerboard_corners")}>
+            Damier 4 coins
           </Button>
-          <Button
-            size="sm"
-            variant={tab === "checkerboard_corners" ? "primary" : "secondary"}
-            onClick={() => setTab("checkerboard_corners")}
-          >
-            Damier imprimé (4 coins)
-          </Button>
-          <Button
-            size="sm"
-            variant={tab === "manual_4pt" ? "primary" : "secondary"}
-            onClick={() => setTab("manual_4pt")}
-          >
+          <Button size="sm" variant={tab === "manual_4pt" ? "primary" : "secondary"} onClick={() => setTab("manual_4pt")}>
             Manuelle (4 clics)
           </Button>
         </div>
 
-        {/* Tab 1: Browser Auto */}
+        {/* Browser auto */}
         {tab === "browser_auto" && (
           <div className="p-4 rounded-xl bg-[var(--sc-bg)] border border-[var(--sc-border)] space-y-3">
             <p className="text-sm">
@@ -447,6 +423,7 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
               onClick={() => {
                 visionBridge.setBrowserAutoCalibration();
                 setStatusMsg("Calibration Automatique (Navigateur) activée.");
+                setStatusOk(true);
               }}
             >
               Activer Auto (Navigateur)
@@ -454,131 +431,39 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
           </div>
         )}
 
-        {/* Camera preview for tabs 2, 3, 4 */}
+        {/* Camera preview for the checkerboard / click modes */}
         {tab !== "browser_auto" && (
           <div className="rounded-xl overflow-hidden border border-[var(--sc-border)] bg-black">
             <canvas
               ref={canvasRef}
               onClick={handleManualCanvasClick}
-              className={`w-full max-h-[340px] object-contain block mx-auto ${
-                tab === "manual_4pt" ? "cursor-crosshair" : ""
-              }`}
+              className={`w-full max-h-[340px] object-contain block mx-auto ${tab === "manual_4pt" ? "cursor-crosshair" : ""}`}
             />
           </div>
         )}
 
-        {/* Tab 2: Projected Checkerboard */}
-        {tab === "checkerboard_auto" && (
+        {/* Checkerboard displayed in the 4 corners */}
+        {tab === "checkerboard_corners" && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm">
-              {lastDetectedCorners
-                ? "Damier 5×7 détecté dans l'aperçu."
-                : "Projetez le damier 6×8 plein écran face à la caméra."}
+              Le damier {mCols}×{mRows} (coins intérieurs) sera affiché plein écran, successivement dans
+              les 4 coins. Vérifiez dans l&apos;aperçu que la caméra voit tout l&apos;écran, puis lancez.
             </div>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!vision.hasCamera}
-              onClick={() => {
-                setProjectedSamples([]);
-                setProjectingFullscreen(true);
-              }}
-            >
-              Projeter le damier 6×8 (Auto)
+            <Button variant="primary" size="sm" disabled={!vision.hasCamera} onClick={startCorners}>
+              Lancer la calibration 4 coins
             </Button>
           </div>
         )}
 
-        {/* Tab 3: Printed Checkerboard (4 corners) */}
-        {tab === "checkerboard_corners" && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <label className="space-y-1">
-                <span>Case (mm)</span>
-                <Input
-                  type="number"
-                  value={printedCfg.squareMm}
-                  onChange={(e) =>
-                    setPrintedCfg((c) => ({ ...c, squareMm: Number(e.target.value) || 25 }))
-                  }
-                />
-              </label>
-              <label className="space-y-1">
-                <span>Largeur tableau (mm)</span>
-                <Input
-                  type="number"
-                  value={printedCfg.boardWidthMm}
-                  onChange={(e) =>
-                    setPrintedCfg((c) => ({ ...c, boardWidthMm: Number(e.target.value) || 1200 }))
-                  }
-                />
-              </label>
-              <label className="space-y-1">
-                <span>Hauteur tableau (mm)</span>
-                <Input
-                  type="number"
-                  value={printedCfg.boardHeightMm}
-                  onChange={(e) =>
-                    setPrintedCfg((c) => ({ ...c, boardHeightMm: Number(e.target.value) || 675 }))
-                  }
-                />
-              </label>
-              <label className="space-y-1">
-                <span>Marge bord (mm)</span>
-                <Input
-                  type="number"
-                  value={printedCfg.cornerMarginMm}
-                  onChange={(e) =>
-                    setPrintedCfg((c) => ({ ...c, cornerMarginMm: Number(e.target.value) || 0 }))
-                  }
-                />
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm font-medium">
-                Coin courant :{" "}
-                <strong className="text-[var(--sc-accent)]">
-                  {PRINTED_CORNERS[cornerIdx].label}
-                </strong>{" "}
-                ({cornerIdx + 1}/4) •{" "}
-                {lastDetectedCorners ? "Damier 5×7 prêt" : "Placez le damier dans ce coin"}
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    setCornerIdx(0);
-                    setCornerCaptures({ tl: null, tr: null, br: null, bl: null });
-                    setStatusMsg("");
-                  }}
-                >
-                  Recommencer
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={!vision.hasCamera || !lastDetectedCorners}
-                  onClick={handleCapturePrintedCorner}
-                >
-                  Capturer ce coin
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Tab 4: Manual 4 clicks */}
+        {/* 4 clicks */}
         {tab === "manual_4pt" && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm font-medium">
               {manualPoints.length < 4 ? (
                 <span>
                   Cliquez le coin :{" "}
-                  <strong className="text-[var(--sc-accent)]">
-                    {MANUAL_CORNER_LABELS[manualPoints.length]}
-                  </strong>{" "}
-                  ({manualPoints.length}/4)
+                  <strong className="text-[var(--sc-accent)]">{MANUAL_CORNER_LABELS[manualPoints.length]}</strong> (
+                  {manualPoints.length}/4) — secours : pas de validation indépendante
                 </span>
               ) : (
                 <span className="text-emerald-600 font-semibold">4 coins sélectionnés.</span>
@@ -591,16 +476,12 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
                 onClick={() => {
                   setManualPoints([]);
                   setStatusMsg("");
+                  setStatusOk(null);
                 }}
               >
                 Effacer
               </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={manualPoints.length !== 4}
-                onClick={handleValidateManual}
-              >
+              <Button variant="primary" size="sm" disabled={manualPoints.length !== 4} onClick={handleValidateManual}>
                 Valider DLT
               </Button>
             </div>
@@ -608,7 +489,15 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
         )}
 
         {statusMsg && (
-          <div className="text-sm font-medium px-3 py-2 rounded-lg bg-[var(--sc-bg)] border border-[var(--sc-border)]">
+          <div
+            className={`text-sm font-medium px-3 py-2 rounded-lg border whitespace-pre-line ${
+              statusOk === true
+                ? "border-emerald-500 bg-emerald-500/10"
+                : statusOk === false
+                  ? "border-red-500 bg-red-500/10"
+                  : "border-[var(--sc-border)] bg-[var(--sc-bg)]"
+            }`}
+          >
             {statusMsg}
           </div>
         )}
@@ -616,3 +505,4 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({ open, onClos
     </div>
   );
 };
+

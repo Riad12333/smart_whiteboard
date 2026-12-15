@@ -3,6 +3,8 @@ import path from "node:path";
 import { createLogger, defineConfig, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+// @ts-expect-error plain JS module shared with server/index.js (no type declarations)
+import { proxyPhoneCamera } from "../server/phoneCamProxy.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
@@ -23,6 +25,11 @@ function serveFrozenVisionAssets(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const urlPath = (req.url || "").split("?")[0];
+        // Phone camera stream (web/config/settings.json > camera.phone_stream_url).
+        if (urlPath === "/phonecam") {
+          proxyPhoneCamera(req, res, path.resolve(__dirname, "../web/config/settings.json"));
+          return;
+        }
         for (const [prefix, dir] of Object.entries(roots)) {
           if (urlPath.startsWith(prefix)) {
             const rel = urlPath.slice(prefix.length).replace(/\.\./g, "");

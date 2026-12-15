@@ -113,7 +113,7 @@ export const SettingsPage: React.FC = () => {
                     : vision.calibrationMode === "checkerboard_auto"
                       ? "Damier projeté (DLT)"
                       : vision.calibrationMode === "checkerboard_corners"
-                        ? "Damier imprimé 4 coins (DLT)"
+                        ? "Damier 4 coins (DLT)"
                         : "Manuelle 4 clics (DLT)"}
                 </span>
               </div>

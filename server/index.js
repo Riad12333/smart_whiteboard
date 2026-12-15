@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import { proxyPhoneCamera } from "./phoneCamProxy.js";
 import {
   computeCalibrationMetrics,
   deleteSavedCalibration,
@@ -83,6 +84,11 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === "/") {
     res.writeHead(302, { Location: "/app/" }).end();
+    return;
+  }
+  if (urlPath === "/phonecam") {
+    // Phone camera stream (camera.phone_stream_url), served on our origin.
+    proxyPhoneCamera(req, res, path.join(WEB_ROOT, "config/settings.json"));
     return;
   }
   if (urlPath === "/api/calibration" && req.method === "GET") {
